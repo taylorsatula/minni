@@ -118,7 +118,12 @@ export function rope(tracer: number) {
  * Sailcloth over the whole sail (u: luff -> leech, v: foot -> head): Dacron weave,
  * cross-cut seams at the batten rows, tablings along the edges, coloured leech panels.
  */
-export function sailcloth(rows: number, panels: { row: number; from: number; color: number }[], tabling = 0xd8d0bf) {
+export function sailcloth(
+  rows: number,
+  panels: { row: number; from: number; color: number }[],
+  tabling = 0xd8d0bf,
+  extra: { battens?: number[]; reef?: number; insignia?: boolean; uvStrip?: number } = {},
+) {
   const base = hex(0xf5f1e6), seam = hex(0xcfc6b2), tab = hex(tabling);
   return canvasTex(512, 512, (u, v) => {
     const y = 1 - v; // canvas y grows down; uv v grows up
@@ -130,6 +135,28 @@ export function sailcloth(rows: number, panels: { row: number; from: number; col
     // seams (double stitched) at panel joins
     if (fr < 0.012 || fr > 0.988) c = mul(seam, 0.97);
     if (Math.abs(fr - 0.02) < 0.003 || Math.abs(fr - 0.98) < 0.003) c = mul(c, 0.9);
+    // batten pockets: a doubled strip of cloth along the batten
+    if (extra.battens) for (const b of extra.battens) if (Math.abs(y - b / rows) < 0.009 && u > 0.04) c = mul(c, 0.86);
+    // reef points: a row of eyelets with short tie lines
+    if (extra.reef) {
+      const ry = extra.reef / rows;
+      const ex = (((u * 9) % 1) - 0.5) / 9, ey = y - ry;
+      if (u > 0.08 && u < 0.92 && Math.hypot(ex, ey * 0.9) < 0.0065) c = hex(0x3a4250);
+    }
+    // insignia: a sun rising out of three waves
+    if (extra.insignia) {
+      // above the coloured panels, centred in the chord there
+      const cx = 0.4, cy = 0.84;
+      const dx = (u - cx) * 0.75, dy = (y - cy) * 1.6;
+      const rr = Math.hypot(dx, dy);
+      if (rr < 0.06 && dy > -0.004) c = hex(0xf6a23a);
+      for (let k = 0; k < 2; k++) {
+        const wy = cy - 0.012 - k * 0.018 + 0.006 * Math.sin((u - cx) * 70);
+        if (Math.abs(y - wy) < 0.0045 && Math.abs(u - cx) < 0.13) c = hex(0x1fa9a6);
+      }
+    }
+    // sacrificial UV strip along leech and foot
+    if (extra.uvStrip !== undefined && (u > 1 - extra.uvStrip || y < extra.uvStrip * 0.7)) c = mul(hex(0x2c5d8f), 0.95 + weave);
     // tablings at luff, leech and foot
     if (u < 0.018 || u > 0.982 || y < 0.012) c = mix(c, tab, 0.85);
     return c;
@@ -237,4 +264,111 @@ export function foamPattern() {
     },
     { srgb: false },
   );
+}
+
+/** Foliage: clustered leaves in light and shade, for canopies (tinted per tree). */
+export function leaves() {
+  return canvasTex(128, 128, (u, v) => {
+    const big = pfbm(u, v, 4, 4, 151, 3);
+    const leafy = pfbm(u, v, 16, 16, 157, 2);
+    const fleck = hash(Math.floor(u * 128), Math.floor(v * 128), 163);
+    let k = 0.72 + 0.35 * big + 0.22 * (leafy - 0.5);
+    if (leafy > 0.62) k += 0.12;
+    if (leafy < 0.3) k -= 0.16;
+    if (fleck > 0.97) k += 0.18;
+    const c: RGB = [205 * k, 235 * k, 190 * k];
+    return c;
+  });
+}
+
+/** Thatch: straw bundles in courses. */
+export function thatch() {
+  const a = hex(0xc9a25e), b = hex(0x9a7840);
+  return canvasTex(128, 128, (u, v) => {
+    const course = (v * 8) % 1;
+    const straw = pfbm(u, v, 64, 4, 171, 2);
+    let c = mix(a, b, 0.5 * straw + 0.3 * course);
+    if (course > 0.9) c = mul(c, 0.7);
+    return c;
+  });
+}
+
+/** Weathered planks (huts, piers). */
+export function planks() {
+  const a = hex(0x9c7652), b = hex(0x6e5038);
+  return canvasTex(128, 128, (u, v) => {
+    const pv = v * 6, pi = Math.floor(pv), fv = pv - pi;
+    const grain = pfbm(u, v, 2, 48, 181, 3);
+    let c = mix(a, b, 0.6 * grain);
+    c = mul(c, 0.85 + 0.25 * hash(pi, 1, 187));
+    if (fv < 0.06) c = mul(c, 0.45);
+    return c;
+  });
+}
+
+/**
+ * Hull topsides, mapped u = along the hull (stern -> bow), v = height (-0.45 .. 1.0 m):
+ * navy antifouling to the waterline, a white gap, a teal boot stripe, white topsides,
+ * and a cove stripe that follows the sheer.
+ */
+export function hullPaint(sheerAt: (u: number) => number, yMin: number, yMax: number) {
+  const W = 256, H = 512;
+  const bottom = hex(0x22355a), boot = hex(0x1fa9a6), white = hex(0xf6f4ef), cove = hex(0xe0563a);
+  return canvasTex(W, H, (u, vv) => {
+    const y = yMin + (1 - vv) * (yMax - yMin);
+    const grime = pfbm(u, vv, 8, 4, 191, 3);
+    let c: RGB = mul(white, 0.95 + 0.06 * grime);
+    const sh = sheerAt(u);
+    if (y > sh - 0.13 && y < sh - 0.105) c = cove;
+    if (y > sh - 0.095 && y < sh - 0.088) c = cove;
+    if (y < 0.115) c = boot;
+    if (y < 0.055) c = mul(white, 0.96);
+    if (y < 0.035) c = mul(bottom, 0.9 + 0.15 * grime);
+    // a faint grubby line just above the waterline
+    if (y >= 0.115 && y < 0.15) c = mul(c, 0.97);
+    return c;
+  });
+}
+
+/** Transom: the boat's name and hailing port, painted on white gelcoat. */
+export function transomName(name: string, port: string) {
+  const cv = document.createElement('canvas');
+  cv.width = 512;
+  cv.height = 256;
+  const g = cv.getContext('2d')!;
+  g.fillStyle = '#f6f4ef';
+  g.fillRect(0, 0, 512, 256);
+  g.fillStyle = '#1f3a6e';
+  g.textAlign = 'center';
+  g.font = 'italic 900 64px "Arial Black", Impact, sans-serif';
+  g.fillText(name, 256, 126);
+  g.fillStyle = '#1fa9a6';
+  g.fillRect(96, 140, 320, 6);
+  g.fillStyle = '#1f3a6e';
+  g.font = 'bold 26px "Trebuchet MS", sans-serif';
+  g.fillText(port, 256, 182);
+  const t = new THREE.CanvasTexture(cv);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
+}
+
+/** Non-skid deck: moulded diamond texture. */
+export function nonskid() {
+  return canvasTex(128, 128, (u, v) => {
+    const a = Math.abs(((u * 24 + v * 24) % 1) - 0.5), b = Math.abs(((u * 24 - v * 24 + 100) % 1) - 0.5);
+    const k = Math.min(a, b) < 0.08 ? 0.93 : 1.0;
+    const m = pfbm(u, v, 4, 4, 197, 3);
+    return mul(hex(0xeee8da), k * (0.96 + 0.05 * m));
+  });
+}
+
+/** Our own ensign: teal, white and coral bands with a rising sun. */
+export function ensign() {
+  return canvasTex(128, 80, (u, v) => {
+    let c: RGB = v < 0.33 ? hex(0x1fa9a6) : v < 0.67 ? hex(0xf6f4ef) : hex(0xe0563a);
+    const dx = (u - 0.3) * 1.6, dy = v - 0.5;
+    if (dx * dx + dy * dy < 0.045) c = hex(0xffc24a);
+    return c;
+  });
 }

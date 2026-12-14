@@ -7,6 +7,7 @@ import { makeSky, makeLights, envUniforms, ENV } from './render/environment';
 import { WindLines, WindSampler } from './render/windlines';
 import { BoatShadow } from './render/boatshadow';
 import { Spray } from './render/spray';
+import { Props, propSites, clearings } from './render/props';
 import { Hud } from './hud';
 import { Music } from './audio';
 import { Boat } from './sim/boat';
@@ -40,7 +41,7 @@ const params = new URLSearchParams(location.search);
 const worker = new Worker(new URL('./sim/worker.ts', import.meta.url), { type: 'module' });
 const init: InitMsg = {
   type: 'init',
-  start: { x: Number(params.get('x') ?? 4300), z: Number(params.get('z') ?? 4500), heading: Number(params.get('hdg') ?? -90) * DEG },
+  start: { x: Number(params.get('x') ?? 6550), z: Number(params.get('z') ?? 2800), heading: Number(params.get('hdg') ?? -90) * DEG },
   weather: { aloftSpeed: Number(params.get('wind') ?? 7.5), aloftDir: Math.PI },
   seaHours: 30,
 };
@@ -54,6 +55,7 @@ let clouds: Clouds;
 let windS: WindSampler;
 let windLines: WindLines;
 let spray: Spray;
+let props: Props;
 const boatShadow = new BoatShadow();
 let latest: StateMsg | null = null;
 let pending = false;
@@ -74,7 +76,8 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     scene.add(ocean.mesh);
     boat = new BoatView();
     scene.add(boat.root);
-    islands = new Islands(windUniform);
+    const sites = propSites(new THREE.Vector3(init.start.x, 0, init.start.z));
+    islands = new Islands(windUniform, clearings(sites));
     scene.add(islands.group);
     clouds = new Clouds();
     scene.add(clouds.group);
@@ -83,6 +86,9 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     scene.add(windLines.mesh);
     spray = new Spray();
     scene.add(spray.points);
+    props = new Props(new THREE.Vector3(init.start.x, 0, init.start.z), sites);
+    (window as unknown as { __props: unknown }).__props = props.sites;
+    scene.add(props.group);
     document.getElementById('status')!.textContent = 'PRESS ENTER TO SAIL';
     document.body.classList.add('ready');
     return;
@@ -204,6 +210,7 @@ const camPos = new THREE.Vector3();
 let titleOrbit = 0;
 let hudClock = 0;
 let camFirst = true;
+let debugCam: { pos: number[]; target: number[] } | null = null;
 const tmpQ = new THREE.Quaternion();
 function frame() {
   requestAnimationFrame(frame);
@@ -264,6 +271,10 @@ function frame() {
       camera.lookAt(camTarget);
     }
     camFirst = false;
+    if (debugCam) {
+      camera.position.set(debugCam.pos[0], debugCam.pos[1], debugCam.pos[2]);
+      camera.lookAt(debugCam.target[0], debugCam.target[1], debugCam.target[2]);
+    }
     camera.updateMatrixWorld();
     sky.position.copy(camera.position);
     // sun and its shadows follow the boat
@@ -285,6 +296,8 @@ function frame() {
     const side = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
     spray.update(dt, bowW, bowV, seaHeight(s, bowW.x, bowW.z), side, w2, (x, z) => seaHeight(s, x, z));
     islands.update(camera.position);
+    props.update(dt, (x, z) => seaHeight(s, x, z), (x, y, z, out) => windS.at(x, y, z, out));
+    props.herd(o);
     clouds.update(dt, camera.position, s.aloft[0] * 1.2, s.aloft[1]);
     windLines.update(dt, o, camera.position);
     hudClock += dt;
@@ -308,4 +321,6 @@ frame();
   start,
   setCam(yaw: number, pitch: number, dist: number, mode = 0) { camYaw = yaw; camPitch = pitch; camDist = dist; camMode = mode; },
   setAuto(v: boolean) { autoTrim = v; },
+  setDebugCam(c: { pos: number[]; target: number[] } | null) { debugCam = c; },
+  props: () => props,
 };

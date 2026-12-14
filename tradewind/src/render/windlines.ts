@@ -77,7 +77,7 @@ export class WindLines {
   private alpha: Float32Array;
   private sampleClock = 0;
   private tmp = [0, 0];
-  constructor(private wind: WindSampler, count = 70) {
+  constructor(private wind: WindSampler, count = 44) {
     const M = this.M;
     for (let i = 0; i < count; i++) this.streaks.push({ pts: new Float32Array(M * 3), count: 0, age: 0, life: 0, x: 0, y: 0, z: 0, phase: Math.random() * 6.28 });
     this.pos = new Float32Array(count * M * 2 * 3);
@@ -111,12 +111,12 @@ export class WindLines {
   }
 
   private spawn(s: Streak, around: THREE.Vector3, upwind: number[]) {
-    const r = 10 + Math.random() * 70;
+    const r = 14 + Math.random() * 70;
     const a = Math.random() * Math.PI * 2;
-    // bias spawning upwind so streaks drift through the view
+    // bias spawning upwind so streaks drift through the view; keep them low over the water
     s.x = around.x + Math.cos(a) * r + upwind[0] * 25;
     s.z = around.z + Math.sin(a) * r + upwind[1] * 25;
-    s.y = 0.8 + Math.pow(Math.random(), 1.5) * 16;
+    s.y = 0.6 + Math.pow(Math.random(), 2) * 7;
     s.age = 0;
     s.life = 2.5 + Math.random() * 3.5;
     s.count = 0;
@@ -171,7 +171,8 @@ export class WindLines {
         nx = (nx / nl) * wdt;
         ny = (ny / nl) * wdt;
         nz = (nz / nl) * wdt;
-        const a = k < s.count ? life * (1 - t) * 0.75 * (1 - Math.min(1, dist / 140)) : 0;
+        const near = Math.min(1, Math.max(0, (dist - 6) / 10));
+        const a = k < s.count ? life * (1 - t) * 0.6 * near * (1 - Math.min(1, dist / 140)) : 0;
         P[o * 3] = s.pts[p] + nx; P[o * 3 + 1] = s.pts[p + 1] + ny; P[o * 3 + 2] = s.pts[p + 2] + nz; A[o] = a; o++;
         P[o * 3] = s.pts[p] - nx; P[o * 3 + 1] = s.pts[p + 1] - ny; P[o * 3 + 2] = s.pts[p + 2] - nz; A[o] = a; o++;
       }

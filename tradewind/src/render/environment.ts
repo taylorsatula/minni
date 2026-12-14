@@ -85,7 +85,7 @@ export function makeSky() {
         vec3 c = skyBase(d);
         float s = max(dot(d, sunDir), 0.0);
         c = mix(c, vec3(1.0, 0.99, 0.95) * 3.0, smoothstep(0.99955, 0.9997, s));
-        c = mix(c, vec3(1.0), cirrus(d) * 0.8);
+        c = mix(c, vec3(1.0), cirrus(d) * 0.42);
         if (d.y < 0.0) c = skyHorizon;
         gl_FragColor = vec4(c, 1.0);
         #include <colorspace_fragment>

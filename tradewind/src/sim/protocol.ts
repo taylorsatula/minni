@@ -67,6 +67,11 @@ export interface StateMsg {
   main: Float32Array; // cloth vertex positions, boat frame
   jib: Float32Array;
   jibClewSheet: number[]; // [port, stbd] sheet lengths
+  /** Per horizontal strip of each sail: flow angle (rad, signed) and separated fraction 0..1. */
+  mainAlpha: number[];
+  mainSep: number[];
+  jibAlpha: number[];
+  jibSep: number[];
   // sea
   cascades: Float32Array[]; // N*N*4 (eta, Dx, Dz, 0)
   wake: Float32Array; // n*n*2: wake elevation, hull pressure head (depth of hull below the surface)
