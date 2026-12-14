@@ -47,6 +47,8 @@ export class Music {
   private step = 0; // sixteenth notes
   private timer = 0;
   private muted = false;
+  /** Whether the soundtrack plays (ambience always does). */
+  enabled = true;
   private windGain!: GainNode;
   private windFilter!: BiquadFilterNode;
   private waterGain!: GainNode;
@@ -55,6 +57,7 @@ export class Music {
 
   start() {
     if (this.ctx) return;
+    this.muted = !this.enabled;
     const ctx = new AudioContext();
     this.ctx = ctx;
     this.noise = noiseBuffer(ctx, 2);
@@ -73,7 +76,7 @@ export class Music {
     lp.frequency.value = 2400;
     lp.Q.value = 0.4;
     this.musicBus = ctx.createGain();
-    this.musicBus.gain.value = 0.55;
+    this.musicBus.gain.value = this.enabled ? 0.55 : 0;
     this.musicBus.connect(shaper).connect(lp).connect(this.master);
     this.master.connect(ctx.destination);
     // reverb from a decaying noise impulse

@@ -88,6 +88,8 @@ export class FoamField {
           // breaking: the most folded part of the surface
           float J = jacobian(world, 0.5, 1.0, 1.0, 1.0);
           float brk = smoothstep(foamJ + 0.035, foamJ - 0.015, J);
+          // micro-breaking: steep crests short of a whitecap still spill a few bubbles
+          float spill = smoothstep(foamJ + 0.12, foamJ + 0.03, J) * (1.0 - brk);
           // the hull: rim of the pressure footprint, scaled by speed; steep wake waves
           float pr = wakePress(world);
           float rim = smoothstep(0.0, 0.03, pr) * (1.0 - smoothstep(0.06, 0.2, pr));
@@ -97,7 +99,7 @@ export class FoamField {
           float steep = smoothstep(0.22, 0.4, sl);
           float s = 3.0 * brk + 2.2 * hull + 1.5 * steep;
           F.r = min(F.r + s * dt, 1.4);
-          F.g = min(F.g + (0.22 * F.r + 0.4 * s) * dt, 1.0);
+          F.g = min(F.g + (0.22 * F.r + 0.4 * s + 0.35 * spill) * dt, 1.0);
           gl_FragColor = F;
         }
       `,

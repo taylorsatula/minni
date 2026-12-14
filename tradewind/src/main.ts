@@ -10,7 +10,8 @@ import { Spray } from './render/spray';
 import { Props, propSites, clearings } from './render/props';
 import { Hud } from './hud';
 import { Music } from './audio';
-import { Boat } from './sim/boat';
+import { Boat, MAIN_DESIGN, JIB_DESIGN } from './sim/boat';
+import { HULL, deckHalfBeam } from './sim/hull';
 import type { FromWorker, StateMsg, ReadyMsg, InitMsg, TickMsg } from './sim/protocol';
 import type { BoatControls } from './sim/boat';
 
@@ -38,11 +39,29 @@ const windUniform = { value: new THREE.Vector2(-6, 0) };
 
 // ---- simulation worker
 const params = new URLSearchParams(location.search);
+const WINDS = [
+  { name: 'LIGHT', aloft: 6 },
+  { name: 'MODERATE', aloft: 9 },
+  { name: 'FRESH', aloft: 11.5 },
+  { name: 'STRONG', aloft: 14 },
+];
+const STARTS = [
+  { name: 'PARU CHANNEL', x: 6550, z: 2800, hdg: -90 },
+  { name: 'MOANA LAGOON', x: 5400, z: 5300, hdg: -90 },
+  { name: 'KALEA COAST', x: 3500, z: 3300, hdg: -90 },
+  { name: 'OPEN OCEAN', x: 4300, z: 4500, hdg: -90 },
+];
+const windIdx = Math.max(0, Math.min(WINDS.length - 1, Number(params.get('w') ?? 1)));
+const startIdx = Math.max(0, Math.min(STARTS.length - 1, Number(params.get('s') ?? 0)));
 const worker = new Worker(new URL('./sim/worker.ts', import.meta.url), { type: 'module' });
 const init: InitMsg = {
   type: 'init',
-  start: { x: Number(params.get('x') ?? 6550), z: Number(params.get('z') ?? 2800), heading: Number(params.get('hdg') ?? -90) * DEG },
-  weather: { aloftSpeed: Number(params.get('wind') ?? 7.5), aloftDir: Math.PI },
+  start: {
+    x: Number(params.get('x') ?? STARTS[startIdx].x),
+    z: Number(params.get('z') ?? STARTS[startIdx].z),
+    heading: Number(params.get('hdg') ?? STARTS[startIdx].hdg) * DEG,
+  },
+  weather: { aloftSpeed: Number(params.get('wind') ?? WINDS[windIdx].aloft), aloftDir: Math.PI },
   seaHours: 30,
 };
 worker.postMessage(init);
@@ -115,15 +134,87 @@ const CAMS = ['3RD-PERSON CHASE', 'ON-DECK BOW', 'WIDE'];
 const keys = new Set<string>();
 window.addEventListener('keydown', (e) => {
   keys.add(e.code);
-  if (e.code === 'Enter' && info && !started) start();
   if (e.code === 'KeyT') autoTrim = !autoTrim;
-  if (e.code === 'KeyC') setCam((camMode + 1) % CAMS.length);
+  if (e.code === 'KeyC' && started) setCam((camMode + 1) % CAMS.length);
   if (e.code === 'KeyH') document.body.classList.toggle('nohelp');
   if (e.code === 'KeyM') music.toggle();
+  if (!started) return;
   if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
-document.getElementById('title')!.addEventListener('click', () => info && !started && start());
+// ---- title menu
+const items = Array.from(document.querySelectorAll<HTMLElement>('.mitem'));
+let sel = 0;
+const label = () => {
+  document.getElementById('m-wind')!.textContent = `${WINDS[windIdx].name}`;
+  document.getElementById('m-start')!.textContent = STARTS[startIdx].name;
+  document.getElementById('m-music')!.textContent = music.enabled ? 'ON' : 'OFF';
+  items.forEach((el, i) => el.classList.toggle('sel', i === sel));
+};
+const relaunch = (w: number, st: number) => {
+  const u = new URL(location.href);
+  u.searchParams.set('w', String(w));
+  u.searchParams.set('s', String(st));
+  u.searchParams.delete('x');
+  u.searchParams.delete('z');
+  u.searchParams.delete('hdg');
+  u.searchParams.delete('wind');
+  location.href = u.toString();
+};
+function menuAct(k: string, dir: number) {
+  if (k === 'sail' && dir === 0 && info) start();
+  if (k === 'wind') relaunch((windIdx + (dir || 1) + WINDS.length) % WINDS.length, startIdx);
+  if (k === 'start') relaunch(windIdx, (startIdx + (dir || 1) + STARTS.length) % STARTS.length);
+  if (k === 'music') {
+    music.enabled = !music.enabled;
+    label();
+  }
+}
+items.forEach((el, i) =>
+  el.addEventListener('click', () => {
+    sel = i;
+    label();
+    menuAct(el.dataset.k!, 0);
+  }),
+);
+window.addEventListener('keydown', (e) => {
+  if (started) return;
+  if (e.code === 'ArrowUp') sel = (sel + items.length - 1) % items.length;
+  if (e.code === 'ArrowDown') sel = (sel + 1) % items.length;
+  if (e.code === 'ArrowLeft') menuAct(items[sel].dataset.k!, -1);
+  if (e.code === 'ArrowRight') menuAct(items[sel].dataset.k!, 1);
+  if (e.code === 'Enter') menuAct(items[sel].dataset.k!, 0);
+  label();
+});
+label();
+// vessel statistics, from the boat the simulation sails
+{
+  const b = new Boat();
+  const sa = b.main.mass / MAIN_DESIGN.density + b.jib.mass / JIB_DESIGN.density;
+  const disp = b.mass;
+  const loa = HULL.xBow - HULL.xStern;
+  const lwl = 0.88 * loa;
+  let beam = 0;
+  for (let t = 0; t <= 1; t += 0.02) beam = Math.max(beam, 2 * deckHalfBeam(t));
+  const hullSpeed = 1.34 * Math.sqrt(lwl * 3.281);
+  const sad = (sa * 10.764) / Math.pow((disp / 1025) * 35.315, 2 / 3);
+  const dl = disp / 1016.05 / Math.pow(0.01 * lwl * 3.281, 3);
+  const rows: [string, string, number][] = [
+    ['SAIL AREA', `${sa.toFixed(1)} m²`, (sa - 10) / 30],
+    ['DISPLACEMENT', `${Math.round(disp)} kg`, (disp - 500) / 3500],
+    ['HULL SPEED', `${hullSpeed.toFixed(1)} kn`, (hullSpeed - 4) / 5],
+    ['POWER (SA/D)', sad.toFixed(1), (sad - 10) / 20],
+    ['WEIGHT (D/L)', dl.toFixed(0), (dl - 50) / 350],
+    ['LENGTH × BEAM', `${loa.toFixed(1)} × ${beam.toFixed(1)}`, (loa - 4) / 8],
+    ['WINCH', '0.6 m/s', 0.45],
+  ];
+  document.getElementById('stats')!.innerHTML = rows
+    .map(([n, v, f]) => {
+      const on = Math.round(Math.max(0.05, Math.min(1, f)) * 12);
+      return `<div class="srow"><span>${n}</span><span class="cells">${Array.from({ length: 12 }, (_, i) => `<i class="${i < on ? 'on' : ''}"></i>`).join('')}</span><b>${v}</b></div>`;
+    })
+    .join('');
+}
 function start() {
   started = true;
   document.body.classList.add('playing');
@@ -137,7 +228,7 @@ function setCam(m: number) {
 }
 
 // camera: orbit with the mouse, follows the boat
-let camYaw = 0, camPitch = 0.3, camDist = 14, camMode = 0;
+let camYaw = 0.55, camPitch = 0.32, camDist = 13, camMode = 0;
 let dragging = false, lastX = 0, lastY = 0;
 canvas.addEventListener('pointerdown', (e) => {
   dragging = true;
@@ -257,8 +348,8 @@ function frame() {
       camera.position.copy(p);
       camera.lookAt(p.clone().add(f.multiplyScalar(10)).add(new THREE.Vector3(0, 0.6 - camPitch * 4, 0)));
     } else {
-      const d = camMode === 2 ? camDist * 3 : camDist;
-      const pitch = camMode === 2 ? Math.max(camPitch, 0.5) : camPitch;
+      const d = !started ? 26 : camMode === 2 ? camDist * 3 : camDist;
+      const pitch = !started ? 0.16 : camMode === 2 ? Math.max(camPitch, 0.5) : camPitch;
       const want = new THREE.Vector3(
         camTarget.x + Math.cos(yaw) * Math.cos(pitch) * d,
         camTarget.y + Math.sin(pitch) * d,
@@ -268,7 +359,11 @@ function frame() {
       const floor = seaHeight(s, camPos.x, camPos.z) + 1.0;
       if (camPos.y < floor) camPos.y = floor;
       camera.position.copy(camPos);
-      camera.lookAt(camTarget);
+      if (!started) {
+        // leave the left of the screen to the menu
+        const right = camTarget.clone().sub(camPos).cross(new THREE.Vector3(0, 1, 0)).normalize();
+        camera.lookAt(camTarget.clone().addScaledVector(right, -camPos.distanceTo(camTarget) * 0.42));
+      } else camera.lookAt(camTarget);
     }
     camFirst = false;
     if (debugCam) {
@@ -323,4 +418,5 @@ frame();
   setAuto(v: boolean) { autoTrim = v; },
   setDebugCam(c: { pos: number[]; target: number[] } | null) { debugCam = c; },
   props: () => props,
+  renderInfo: () => ({ calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures }),
 };

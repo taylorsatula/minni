@@ -100,7 +100,14 @@ export class World {
         }
         const h = self.ocean.surfaceAt(x, z, vel);
         void wakeVel;
-        return h + (self.noWake ? 0 : self.wake.dynamicElevation(x, z));
+        // waves shoal and break over reefs and beaches: deep-water waves fade with depth
+        const depth = -self.terrain.at(x, z);
+        const t = Math.max(0, Math.min(1, (depth - 0.3) / 8.7));
+        const shoal = t * t * (3 - 2 * t);
+        vel[0] *= shoal;
+        vel[1] *= shoal;
+        vel[2] *= shoal;
+        return h * shoal + (self.noWake ? 0 : self.wake.dynamicElevation(x, z));
       },
       wind(x, y, z, out) {
         if (self.calm && !self.fixedWind) {

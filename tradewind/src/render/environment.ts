@@ -118,7 +118,7 @@ export function makeLights(scene: THREE.Scene): Lights {
   sun.shadow.bias = -0.0004;
   sun.shadow.normalBias = 0.02;
   scene.add(sun, sun.target);
-  const hemi = new THREE.HemisphereLight(lin(0x9cc8f0), lin(0x3c8f9a), 0.9);
+  const hemi = new THREE.HemisphereLight(lin(0xa8d0f2), lin(0x6c9a7a), 1.0);
   scene.add(hemi);
   scene.fog = new THREE.FogExp2(ENV.horizon, ENV.fogDensity);
   return { sun, hemi };

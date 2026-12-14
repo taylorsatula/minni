@@ -241,6 +241,8 @@ export class OceanView {
           t = clamp(t, 0.0, 1.0);
           vec3 body = mix(deep, turq, smoothstep(0.0, 0.6, t));
           body = mix(body, bright, smoothstep(0.55, 1.0, t) * (0.4 + 0.6 * sh));
+          // thin crests let sunlight through: compressed water (J < 1) glows turquoise
+          body = mix(body, bright * 1.08, smoothstep(1.0, foamJ + 0.05, vJ) * 0.5 * sh * (1.0 - smoothstep(100.0, 900.0, dist)));
           // shallows over sand and reef
           float shl = 1.0 - smoothstep(1.0, 12.0, vDepth);
           body = mix(body, shallow, shl * 0.8);
@@ -262,6 +264,9 @@ export class OceanView {
           float pat = 0.6 * texture(foamPat, vWorldXZ / 9.0).r + 0.4 * texture(foamPat, vWorldXZ / 3.3 + 0.37).r;
           float fresh = smoothstep(0.4, 0.5, Fm.r * (0.3 + 1.1 * pat)) * win;
           float lace = smoothstep(0.3, 0.6, Fm.g * pat) * 0.45 * win;
+          // spilling crests: a broken white line along the steepest part of each crest
+          float crestLine = smoothstep(foamJ + 0.13, foamJ + 0.04, vJ) * smoothstep(0.42, 0.62, pat) * (1.0 - smoothstep(150.0, 700.0, dist));
+          lace = max(lace, crestLine * 0.7);
           // beyond the foam window: the breaking crests themselves
           float far = smoothstep(foamJ + 0.03, foamJ - 0.03, vJ) * smoothstep(0.35, 0.6, pat) * (1.0 - win) * (1.0 - smoothstep(600.0, 1500.0, dist));
           // shore break

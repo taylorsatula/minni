@@ -120,7 +120,7 @@ class SailMesh {
     this.geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     this.geo.setIndex(idx);
     // thin Dacron lets light through: the shaded side still glows with the cloth's own colour
-    const mat = lambert({ map: tex, side: THREE.DoubleSide, emissive: 0xfff3e0, emissiveIntensity: 0.42 });
+    const mat = lambert({ map: tex, side: THREE.DoubleSide, emissive: 0xfff3e0, emissiveIntensity: 0.55 });
     mat.emissiveMap = tex;
     mat.polygonOffset = true;
     mat.polygonOffsetFactor = 2;

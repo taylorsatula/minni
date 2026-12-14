@@ -71,7 +71,7 @@ function mergeGeos(list: THREE.BufferGeometry[]) {
 function palmGeometries() {
   // trunk
   const tp: number[] = [], tu: number[] = [], tc: number[] = [];
-  const H = 8, segs = 6, sides = 6;
+  const H = 8, segs = 4, sides = 5;
   const center = (t: number) => [1.4 * t * t, H * t, 0];
   for (let s = 0; s < segs; s++) {
     const t0 = s / segs, t1 = (s + 1) / segs;
@@ -106,13 +106,13 @@ function palmGeometries() {
   trunk.setAttribute('color', new THREE.Float32BufferAttribute(tc, 3));
   // fronds
   const fp: number[] = [], fu: number[] = [];
-  const fronds = 9;
+  const fronds = 8;
   for (let f = 0; f < fronds; f++) {
     const a = (f / fronds) * Math.PI * 2 + 0.3 * Math.sin(f * 2.1);
     const dx = Math.cos(a), dz = Math.sin(a), px = -dz, pz = dx;
     const len = 3.8 + 0.7 * Math.sin(f * 1.7);
     const rise = 0.9 + 0.4 * Math.sin(f * 3.1);
-    const n = 5;
+    const n = 4;
     const rib: number[][] = [], L: number[][] = [], R: number[][] = [];
     for (let k = 0; k <= n; k++) {
       const t = k / n;
@@ -200,26 +200,148 @@ function treeGeometries() {
   // broad tropical hardwood: short trunk, wide clustered crown
   const broad = {
     trunk: trunkGeo(4.2, 0.36, 0.2, 0.5),
-    crown: mergeFull([blob(3.2, 0.4, 5.8, 0, 0.72, 1), blob(2.7, -2.0, 5.0, 1.3, 0.72, 2), blob(2.6, 2.1, 4.9, -1.2, 0.72, 3), blob(2.3, 0.2, 7.2, -1.5, 0.7, 4), blob(2.2, -0.7, 4.7, -2.2, 0.72, 5)]),
+    crown: mergeFull([blob(3.3, 0.4, 5.8, 0, 0.72, 1), blob(2.8, -2.0, 5.0, 1.3, 0.72, 2), blob(2.7, 2.1, 4.9, -1.2, 0.72, 3), blob(2.4, 0.0, 7.0, -1.6, 0.7, 4)]),
   };
   // tall emergent tree with a lifted crown
   const tall = {
     trunk: trunkGeo(10, 0.42, 0.2, -0.4),
-    crown: mergeFull([blob(2.6, -0.4, 11.5, 0, 0.7, 6), blob(2.0, 1.2, 10.6, 0.9, 0.7, 7), blob(1.9, -1.4, 10.4, -0.8, 0.7, 8), blob(1.8, -0.2, 12.8, 0.4, 0.7, 9)]),
+    crown: mergeFull([blob(2.7, -0.4, 11.5, 0, 0.7, 6), blob(2.1, 1.2, 10.6, 0.9, 0.7, 7), blob(2.0, -1.4, 10.6, -0.8, 0.7, 8)]),
   };
   // understory scrub
   const bush = {
     trunk: null,
-    crown: mergeFull([blob(1.5, 0, 0.9, 0, 0.65, 10), blob(1.2, 1.0, 0.7, 0.5, 0.6, 11), blob(1.1, -0.9, 0.6, -0.4, 0.6, 12)]),
+    crown: mergeFull([blob(1.6, 0, 0.9, 0, 0.65, 10), blob(1.25, 1.0, 0.7, 0.5, 0.6, 11)]),
   };
   return { broad, tall, bush };
 }
 
-const GREENS = [0x3f8f3a, 0x4d9a3c, 0x2f7a3a, 0x67a84a, 0x5a962f, 0x86ad4a, 0x3a7f52, 0x2c6e36].map((h) => new THREE.Color(h));
+/** Distant stand-ins: one solid per crown, a bare stick for a palm. */
+function farGeometries() {
+  const broad = mergeFull([blob(4.2, 0.2, 5.7, -0.3, 0.75, 21)]);
+  const tall = mergeFull([blob(3.0, -0.3, 11.0, 0, 0.85, 22), trunkGeo(9, 0.4, 0.25, -0.3)]);
+  // palm: thin trunk and a flat star of four fronds
+  const pp: number[] = [], pu: number[] = [];
+  const top = [1.4, 8, 0];
+  for (let k = 0; k < 4; k++) {
+    const a = (k / 4) * Math.PI * 2 + 0.4, dx = Math.cos(a), dz = Math.sin(a);
+    const tip = [top[0] + dx * 3.6, top[1] - 1.6, dz * 3.6];
+    const l = [top[0] - dz * 0.7 + dx * 1.6, top[1] + 0.3, dx * 0.7 + dz * 1.6], r = [top[0] + dz * 0.7 + dx * 1.6, top[1] + 0.3, -dx * 0.7 + dz * 1.6];
+    for (const [p, u, v] of [[top, 0, 0.5], [l, 0.45, 1], [tip, 1, 0.5], [top, 0, 0.5], [tip, 1, 0.5], [r, 0.45, 0]] as [number[], number, number][]) {
+      pp.push(p[0], p[1], p[2]);
+      pu.push(u, v);
+    }
+  }
+  const frond = new THREE.BufferGeometry();
+  frond.setAttribute('position', new THREE.Float32BufferAttribute(pp, 3));
+  frond.setAttribute('uv', new THREE.Float32BufferAttribute(pu, 2));
+  const trunk = new THREE.CylinderGeometry(0.16, 0.28, 8, 3, 1);
+  trunk.translate(0, 4, 0);
+  const tp = trunk.getAttribute('position') as THREE.BufferAttribute;
+  for (let i = 0; i < tp.count; i++) {
+    const t = tp.getY(i) / 8;
+    tp.setX(i, tp.getX(i) + 1.4 * t * t);
+  }
+  const tc: number[] = [];
+  for (let i = 0; i < tp.count; i++) tc.push(1, 1, 1);
+  trunk.setAttribute('color', new THREE.Float32BufferAttribute(tc, 3));
+  return { broad, tall, palmTrunk: trunk, palmFrond: frond };
+}
+
+/**
+ * Instances of one species on one island, drawn in two levels of detail: full models near
+ * the camera, stand-ins further out, nothing beyond. Matrices are computed once; the split
+ * is redone by copying them when the camera has moved.
+ */
+class LodSet {
+  private mats: Float32Array;
+  private cols: Float32Array | null;
+  private pos: Float32Array;
+  private near: THREE.InstancedMesh[] = [];
+  private far: THREE.InstancedMesh[] = [];
+  constructor(
+    group: THREE.Group,
+    list: number[][],
+    parts: { near: [THREE.BufferGeometry, THREE.Material][]; far: [THREE.BufferGeometry, THREE.Material][] },
+    tint: (t: number[]) => THREE.Color | null,
+    sink: number,
+    private nearR: number,
+    private farR: number,
+  ) {
+    const n = list.length;
+    this.mats = new Float32Array(n * 16);
+    this.pos = new Float32Array(n * 3);
+    this.cols = null;
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), sc = new THREE.Vector3(), p = new THREE.Vector3();
+    list.forEach((t, i) => {
+      e.set(0, t[4], 0);
+      q.setFromEuler(e);
+      sc.setScalar(t[3]);
+      p.set(t[0], t[1] - sink * t[3], t[2]);
+      m4.compose(p, q, sc).toArray(this.mats, i * 16);
+      this.pos[i * 3] = t[0];
+      this.pos[i * 3 + 1] = t[1];
+      this.pos[i * 3 + 2] = t[2];
+      const c = tint(t);
+      if (c) {
+        if (!this.cols) this.cols = new Float32Array(n * 3);
+        this.cols[i * 3] = c.r;
+        this.cols[i * 3 + 1] = c.g;
+        this.cols[i * 3 + 2] = c.b;
+      }
+    });
+    const mk = (geo: THREE.BufferGeometry, mat: THREE.Material) => {
+      const im = new THREE.InstancedMesh(geo, mat, Math.max(1, n));
+      if (this.cols) im.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(Math.max(1, n) * 3), 3);
+      im.count = 0;
+      im.frustumCulled = false;
+      group.add(im);
+      return im;
+    };
+    this.near = parts.near.map(([g, m]) => mk(g, m));
+    this.far = parts.far.map(([g, m]) => mk(g, m));
+  }
+  /** cx, cz: camera position in the island group's local frame. */
+  update(cx: number, cz: number) {
+    const n = this.pos.length / 3;
+    const nr2 = this.nearR * this.nearR, fr2 = this.farR * this.farR;
+    let a = 0, b = 0;
+    const nm = this.near.map((m) => m.instanceMatrix.array as Float32Array), fm = this.far.map((m) => m.instanceMatrix.array as Float32Array);
+    const nc = this.near.map((m) => m.instanceColor?.array as Float32Array | undefined), fc = this.far.map((m) => m.instanceColor?.array as Float32Array | undefined);
+    for (let i = 0; i < n; i++) {
+      const dx = this.pos[i * 3] - cx, dz = this.pos[i * 3 + 2] - cz;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < nr2) {
+        const src = this.mats.subarray(i * 16, i * 16 + 16);
+        for (const arr of nm) arr.set(src, a * 16);
+        if (this.cols) for (const arr of nc) arr?.set(this.cols.subarray(i * 3, i * 3 + 3), a * 3);
+        a++;
+      } else if (d2 < fr2 && this.far.length) {
+        const src = this.mats.subarray(i * 16, i * 16 + 16);
+        for (const arr of fm) arr.set(src, b * 16);
+        if (this.cols) for (const arr of fc) arr?.set(this.cols.subarray(i * 3, i * 3 + 3), b * 3);
+        b++;
+      }
+    }
+    for (const m of this.near) {
+      m.count = a;
+      m.instanceMatrix.needsUpdate = true;
+      if (m.instanceColor) m.instanceColor.needsUpdate = true;
+    }
+    for (const m of this.far) {
+      m.count = b;
+      m.instanceMatrix.needsUpdate = true;
+      if (m.instanceColor) m.instanceColor.needsUpdate = true;
+    }
+  }
+}
+
+const GREENS = [0x4fa040, 0x5cab44, 0x3e8c3e, 0x78b84f, 0x6aa63a, 0x98bd55, 0x479058, 0x3a8240].map((h) => new THREE.Color(h));
 
 export class Islands {
   readonly group = new THREE.Group();
   private meshes: { obj: THREE.Object3D; x: number; z: number }[] = [];
+  private lods: LodSet[][] = [];
+  private lastLod = new THREE.Vector3(1e9, 0, 1e9);
   /** Ground height lookups on the drawn surface, for placing props. */
   readonly ground: ((x: number, z: number) => number)[] = [];
   constructor(windVec: { value: THREE.Vector2 }, clear: number[][] = []) {
@@ -237,6 +359,7 @@ export class Islands {
     const crownMat = addSway(lambert({ map: leafT }), windVec, 0.0008);
     const palm = palmGeometries();
     const trees = treeGeometries();
+    const far = farGeometries();
     const boulderGeo = new THREE.IcosahedronGeometry(1, 0);
     const boulderMat = lambert({ map: rockT, color: 0xd8d0c8 });
     {
@@ -381,30 +504,13 @@ export class Islands {
       grp.add(new THREE.Mesh(g, mats));
 
       const m4 = new THREE.Matrix4(), qq = new THREE.Quaternion(), e = new THREE.Euler(), sv = new THREE.Vector3(), pv = new THREE.Vector3();
-      const place = (geo: THREE.BufferGeometry, mat: THREE.Material, list: number[][], tint: boolean, sink = 0.2) => {
-        if (!list.length) return;
-        const im = new THREE.InstancedMesh(geo, mat, list.length);
-        list.forEach((t, i) => {
-          e.set(0, t[4], 0);
-          qq.setFromEuler(e);
-          sv.setScalar(t[3]);
-          pv.set(t[0], t[1] - sink * t[3], t[2]);
-          im.setMatrixAt(i, m4.compose(pv, qq, sv));
-          if (tint) {
-            const k = GREENS[t[5] % GREENS.length].clone().multiplyScalar(0.85 + 0.3 * ((t[5] * 7) % 100) / 100);
-            im.setColorAt(i, k);
-          }
-        });
-        im.computeBoundingSphere();
-        grp.add(im);
-      };
-      place(trees.broad.trunk, woodMat, inst.broad, false);
-      place(trees.broad.crown, crownMat, inst.broad, true);
-      place(trees.tall.trunk, woodMat, inst.tall, false);
-      place(trees.tall.crown, crownMat, inst.tall, true);
-      place(trees.bush.crown, crownMat, inst.bush, true, 0.3);
-      place(palm.trunk, trunkMat, inst.palm, false);
-      place(palm.frond, frondMat, inst.palm, false);
+      const green = (t: number[]) => GREENS[t[5] % GREENS.length].clone().multiplyScalar(0.85 + (0.3 * ((t[5] * 7) % 100)) / 100);
+      const lods: LodSet[] = [];
+      if (inst.broad.length) lods.push(new LodSet(grp, inst.broad, { near: [[trees.broad.trunk, woodMat], [trees.broad.crown, crownMat]], far: [[far.broad, crownMat]] }, green, 0.2, 550, 3600));
+      if (inst.tall.length) lods.push(new LodSet(grp, inst.tall, { near: [[trees.tall.trunk, woodMat], [trees.tall.crown, crownMat]], far: [[far.tall, crownMat]] }, green, 0.2, 550, 3600));
+      if (inst.bush.length) lods.push(new LodSet(grp, inst.bush, { near: [[trees.bush.crown, crownMat]], far: [] }, green, 0.3, 450, 0));
+      if (inst.palm.length) lods.push(new LodSet(grp, inst.palm, { near: [[palm.trunk, trunkMat], [palm.frond, frondMat]], far: [[far.palmTrunk, trunkMat], [far.palmFrond, frondMat]] }, () => null, 0.2, 500, 2200));
+      this.lods.push(lods);
       if (inst.rock.length) {
         const im = new THREE.InstancedMesh(boulderGeo, boulderMat, inst.rock.length);
         inst.rock.forEach((t, i) => {
@@ -418,6 +524,7 @@ export class Islands {
         grp.add(im);
       }
       this.group.add(grp);
+      void m4; void qq; void e; void sv; void pv;
       this.meshes.push({ obj: grp, x: is.x, z: is.z });
       // ground lookup on the drawn surface (bilinear on the lattice; for prop placement)
       this.ground.push((x: number, z: number) => terrainHeight(x, z));
@@ -426,8 +533,11 @@ export class Islands {
   }
   /** Place each island at its periodic image nearest the camera. */
   update(cam: THREE.Vector3) {
-    for (const m of this.meshes) {
+    const relod = Math.hypot(cam.x - this.lastLod.x, cam.z - this.lastLod.z) > 40;
+    if (relod) this.lastLod.copy(cam);
+    this.meshes.forEach((m, i) => {
       m.obj.position.set(m.x + Math.round((cam.x - m.x) / WORLD_SIZE) * WORLD_SIZE, 0, m.z + Math.round((cam.z - m.z) / WORLD_SIZE) * WORLD_SIZE);
-    }
+      if (relod) for (const l of this.lods[i]) l.update(cam.x - m.obj.position.x, cam.z - m.obj.position.z);
+    });
   }
 }
