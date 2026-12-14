@@ -120,6 +120,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     latest = m;
     pending = false;
     ocean.updateFields(m.cascades, m.wake, m.wakeOrigin);
+    if (m.fetch) ocean.updateFetch(m.fetch);
     if (m.windU && m.windV) {
       ocean.updateWind(m.windU, m.windV);
       windS.setGrid(m.windU, m.windV);

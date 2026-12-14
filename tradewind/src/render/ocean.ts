@@ -46,6 +46,7 @@ export class OceanView {
   private wakeTex: THREE.DataTexture;
   private windTex: THREE.DataTexture;
   private windData: Float32Array;
+  private fetchTex: THREE.DataTexture;
   readonly cell = 2.2;
 
   constructor(info: ReadyMsg) {
@@ -94,7 +95,9 @@ export class OceanView {
     const C = info.cascades;
     const cascL = new THREE.Vector3(C[0].L, C[1].L, C[2].L), cascN = new THREE.Vector3(C[0].N, C[1].N, C[2].N);
     const wakeInfo = new THREE.Vector4(0, 0, info.wake.cell, info.wake.n);
-    this.foam = new FoamField({ casc0: this.casc[0], casc1: this.casc[1], wake: this.wakeTex, cascL, cascN, wakeInfo });
+    this.fetchTex = floatTex(new Float32Array(128 * 128).fill(8000), 128, 128, THREE.RedFormat);
+    const fetchInfo = new THREE.Vector2(8192 / 128, 128);
+    this.foam = new FoamField({ casc0: this.casc[0], casc1: this.casc[1], wake: this.wakeTex, cascL, cascN, wakeInfo, fetch: this.fetchTex, fetchInfo });
     const foamPat = TX.foamPattern();
 
     this.material = new THREE.ShaderMaterial({
@@ -103,6 +106,8 @@ export class OceanView {
         casc0: { value: this.casc[0] },
         casc1: { value: this.casc[1] },
         casc2: { value: this.casc[2] },
+        fetchTex: { value: this.fetchTex },
+        fetchInfo: { value: fetchInfo },
         cascL: { value: cascL },
         cascN: { value: cascN },
         center: { value: new THREE.Vector2() },
@@ -172,7 +177,6 @@ export class OceanView {
       `,
       fragmentShader: /* glsl */ `
         uniform sampler2D casc2;
-        uniform vec3 cascL, cascN;
         uniform sampler2D windTex, turbTex;
         uniform vec4 windInfo;
         uniform vec2 turbOff;
@@ -191,6 +195,7 @@ export class OceanView {
         ${SKY_GLSL}
         ${FOG_GLSL}
         ${BIL}
+        ${DISP}
         vec2 wind10(vec2 p) {
           vec2 u = bil(windTex, p / windInfo.x, windInfo.y).rg;
           vec2 t = bil(turbTex, (p - turbOff) / windInfo.z, windInfo.w).rg;
@@ -222,7 +227,7 @@ export class OceanView {
           float h0 = bil(casc2, u2, cascN.z).r;
           float hx = bil(casc2, u2 + vec2(1.0, 0.0), cascN.z).r;
           float hz = bil(casc2, u2 + vec2(0.0, 1.0), cascN.z).r;
-          vec2 slope = vec2(hx - h0, hz - h0) / (cascL.z / cascN.z);
+          vec2 slope = vec2(hx - h0, hz - h0) / (cascL.z / cascN.z) * shelterW(vLabel).z;
           // local wind: gusts roughen the surface, lulls go glassy
           vec2 w = wind10(vWorldXZ);
           float ratio = length(w) / max(meanWind, 0.5);
@@ -295,6 +300,11 @@ export class OceanView {
     const wi = this.material.uniforms.wakeInfo.value as THREE.Vector4;
     wi.x = wakeOrigin[0];
     wi.y = wakeOrigin[1];
+  }
+
+  updateFetch(f: Float32Array) {
+    (this.fetchTex.image as { data: Float32Array }).data = f;
+    this.fetchTex.needsUpdate = true;
   }
 
   updateWind(u: Float32Array, v: Float32Array) {

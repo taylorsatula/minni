@@ -21,7 +21,7 @@ export class FoamField {
   private cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   readonly mat: THREE.ShaderMaterial;
 
-  constructor(textures: { casc0: THREE.Texture; casc1: THREE.Texture; wake: THREE.Texture; cascL: THREE.Vector3; cascN: THREE.Vector3; wakeInfo: THREE.Vector4 }) {
+  constructor(textures: { casc0: THREE.Texture; casc1: THREE.Texture; wake: THREE.Texture; cascL: THREE.Vector3; cascN: THREE.Vector3; wakeInfo: THREE.Vector4; fetch: THREE.Texture; fetchInfo: THREE.Vector2 }) {
     const mk = () =>
       new THREE.WebGLRenderTarget(this.N, this.N, {
         type: THREE.HalfFloatType,
@@ -43,6 +43,8 @@ export class FoamField {
         casc1: { value: textures.casc1 },
         cascL: { value: textures.cascL },
         cascN: { value: textures.cascN },
+        fetchTex: { value: textures.fetch },
+        fetchInfo: { value: textures.fetchInfo },
         wakeTex: { value: textures.wake },
         wakeInfo: { value: textures.wakeInfo },
         dt: { value: 0 },

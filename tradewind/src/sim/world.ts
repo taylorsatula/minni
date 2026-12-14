@@ -6,6 +6,7 @@ import { Ocean } from './ocean';
 import { WakeSim } from './wake';
 import { Boat, BoatEnv } from './boat';
 import { TerrainMap } from './terrain';
+import { Shelter } from './shelter';
 import { halfBreadthAt, bottomY, sheerHeight, HULL } from './hull';
 import { G, TWO_PI } from './constants';
 
@@ -65,6 +66,7 @@ export class World {
   readonly wake: WakeSim;
   readonly boat: Boat;
   readonly env: BoatEnv;
+  readonly shelter: Shelter;
   private bottom = new BottomMap();
   time = 0;
   private atmosClock = 0;
@@ -83,11 +85,14 @@ export class World {
     this.ocean = new Ocean();
     this.wake = new WakeSim(128, 0.5);
     this.boat = new Boat();
+    this.shelter = new Shelter(this.terrain);
     if (!this.calm) {
       // let the wind field develop around the islands
       for (let i = 0; i < 900; i++) this.atmos.step(4);
       this.ocean.spinUp(opts.seaHistory);
       this.atmos.z0Sea = this.ocean.spectrum.z0;
+      this.shelter.update(opts.weather.aloftDir, true);
+      this.ocean.weightsAt = (x, z, out) => Shelter.weights(this.shelter.fetchAt(x, z), out);
     }
     this.boat.place(opts.start.x, opts.start.z, opts.start.heading, 0);
     const self = this;
@@ -206,6 +211,7 @@ export class World {
         const kp = Math.pow(TWO_PI * st.fp, 2) / G;
         this.env.peakK = isFinite(kp) ? kp : 0.1;
       }
+      this.shelter.update(this.regionalWind.dir);
       this.ocean.update(dt, this.regionalWind.speed, this.regionalWind.dir);
       this.updatePlane();
     }

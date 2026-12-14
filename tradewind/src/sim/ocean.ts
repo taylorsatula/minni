@@ -262,8 +262,13 @@ export class Ocean {
   private prevFieldTime = 0;
 
   /** Sum of all cascades at a Lagrangian label position (x, z). */
+  /** Optional per-location amplitude factor for each cascade (local fetch, set by the world). */
+  weightsAt: ((x: number, z: number, out: number[]) => number[]) | null = null;
+  private wts = [1, 1, 1, 1];
+
   sample(x: number, z: number, out: SurfaceSample, prev = false, maxCascades = 99): SurfaceSample {
     out.eta = out.dx = out.dz = out.w = 0;
+    const W = this.weightsAt ? this.weightsAt(x, z, this.wts) : null;
     for (let ci = 0; ci < this.cascades.length && ci < maxCascades; ci++) {
       const c = this.cascades[ci];
       const N = c.N;
@@ -279,9 +284,10 @@ export class Ocean {
       const F = prev ? c.prevField : c.field;
       const a = (j0 * N + i0) * 4, b = (j0 * N + i1) * 4, cc = (j1 * N + i0) * 4, d = (j1 * N + i1) * 4;
       const w00 = (1 - fu) * (1 - fv), w10 = fu * (1 - fv), w01 = (1 - fu) * fv, w11 = fu * fv;
-      out.eta += F[a] * w00 + F[b] * w10 + F[cc] * w01 + F[d] * w11;
-      out.dx += F[a + 1] * w00 + F[b + 1] * w10 + F[cc + 1] * w01 + F[d + 1] * w11;
-      out.dz += F[a + 2] * w00 + F[b + 2] * w10 + F[cc + 2] * w01 + F[d + 2] * w11;
+      const k = W ? W[ci] : 1;
+      out.eta += k * (F[a] * w00 + F[b] * w10 + F[cc] * w01 + F[d] * w11);
+      out.dx += k * (F[a + 1] * w00 + F[b + 1] * w10 + F[cc + 1] * w01 + F[d + 1] * w11);
+      out.dz += k * (F[a + 2] * w00 + F[b + 2] * w10 + F[cc + 2] * w01 + F[d + 2] * w11);
     }
     return out;
   }

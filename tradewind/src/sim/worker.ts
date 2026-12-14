@@ -3,6 +3,7 @@
 import { World } from './world';
 import { Boat } from './boat';
 import { DEG } from './constants';
+import { Shelter } from './shelter';
 import type { ToWorker, StateMsg, ReadyMsg, HudState } from './protocol';
 
 const STEP = 1 / 60;
@@ -10,10 +11,22 @@ let world: World | null = null;
 let acc = 0;
 let windVersion = 0;
 let lastWindStamp = -1;
+let lastShelter = -1;
 const pool = new Map<number, ArrayBuffer[]>();
 let foamJ = 0.2;
 let whitecap = 0;
 let foamClock = 0;
+const bandVar = [0, 0, 0];
+
+/** Variance of the realized surface in each cascade (for the local wave height). */
+function updateBandVariance(w: World) {
+  w.ocean.cascades.forEach((c, i) => {
+    let s = 0;
+    const F = c.field, n = c.N * c.N;
+    for (let g = 0; g < n; g++) s += F[g * 4] * F[g * 4];
+    bandVar[i] = s / n;
+  });
+}
 
 /**
  * Whitecaps: the fraction of sea surface covered by whitecaps follows the wind
@@ -101,6 +114,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     if (foamClock <= 0) {
       foamClock = 0.5;
       updateFoamThreshold(w);
+      updateBandVariance(w);
     }
     const simMs = performance.now() - t0;
     sendState(w, steps, simMs);
@@ -135,6 +149,12 @@ function sendState(w: World, steps: number, simMs: number) {
     windV = new Float32Array(at.v);
     transfer.push(windU.buffer as ArrayBuffer, windV.buffer as ArrayBuffer);
   }
+  let fetch: Float32Array | undefined;
+  if (w.shelter.version !== lastShelter) {
+    lastShelter = w.shelter.version;
+    fetch = w.shelter.fetch.slice();
+    transfer.push(fetch.buffer as ArrayBuffer);
+  }
   const o = b.toWorld([0, 0, 0]);
   const Rt = b.quat.clone().invert();
   const awB = b.apparentWind.clone().applyQuaternion(Rt);
@@ -158,7 +178,12 @@ function sendState(w: World, steps: number, simMs: number) {
     jibTell: tell(w, 'jib', awaS),
     mainLuff: rms(b.main.vel, b.main.nv),
     jibLuff: rms(b.jib.vel, b.jib.nv),
-    hs: st.hs,
+    hs: (() => {
+      // significant height where the boat is: each band scaled by the local fetch
+      const wts = Shelter.weights(w.shelter.fetchAt(b.cg.x, b.cg.z), [0, 0, 0]);
+      const v = bandVar[0] * wts[0] ** 2 + bandVar[1] * wts[1] ** 2 + bandVar[2] * wts[2] ** 2;
+      return v > 0 ? 4 * Math.sqrt(v) : st.hs;
+    })(),
     tp: st.tp,
     grounded: b.grounded,
     boomImpulse: b.boomImpulse,
@@ -195,6 +220,8 @@ function sendState(w: World, steps: number, simMs: number) {
     regionalWind: [w.regionalWind.speed, w.regionalWind.dir],
     foamJ,
     whitecap,
+    shelterVersion: w.shelter.version,
+    fetch,
     z0: at.z0Sea,
     aloft: [at.weather.aloftSpeed, at.weather.aloftDir],
     hud,

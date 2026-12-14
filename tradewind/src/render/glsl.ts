@@ -18,10 +18,18 @@ vec4 bil(sampler2D t, vec2 u, float N) {
 export const DISP = /* glsl */ `
 uniform sampler2D casc0, casc1;
 uniform vec3 cascL, cascN;
+uniform sampler2D fetchTex;
+uniform vec2 fetchInfo; // cell size, n
+// local fetch -> amplitude of swell, wind sea, chop (same law as the physics)
+vec3 shelterW(vec2 p) {
+  float f = bil(fetchTex, p / fetchInfo.x - 0.5, fetchInfo.y).r;
+  return vec3(min(1.0, 0.35 + 0.65 * sqrt(f / 8000.0)), clamp(sqrt(f / 3000.0), 0.15, 1.0), clamp(sqrt(f / 400.0), 0.3, 1.0));
+}
 vec3 disp2(vec2 p, float w0, float w1) {
+  vec3 sw = shelterW(p);
   vec4 a = bil(casc0, p / cascL.x * cascN.x, cascN.x);
   vec4 b = bil(casc1, p / cascL.y * cascN.y, cascN.y);
-  return w0 * vec3(a.y, a.x, a.z) + w1 * vec3(b.y, b.x, b.z);
+  return w0 * sw.x * vec3(a.y, a.x, a.z) + w1 * sw.y * vec3(b.y, b.x, b.z);
 }
 float jacobian(vec2 p, float e, float w0, float w1, float s) {
   vec3 xp = disp2(p + vec2(e, 0.0), w0, w1), xm = disp2(p - vec2(e, 0.0), w0, w1);

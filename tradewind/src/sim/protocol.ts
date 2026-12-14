@@ -84,6 +84,8 @@ export interface StateMsg {
   regionalWind: number[]; // speed, direction (toward) of the wind driving the sea
   /** Surface folding threshold: the area with J below this is actively breaking. */
   foamJ: number;
+  shelterVersion: number;
+  fetch?: Float32Array; // SHELTER_N^2, metres of open water upwind (sent when it changes)
   whitecap: number; // whitecap coverage fraction for the current wind
   z0: number;
   aloft: number[]; // speed, direction (toward)
