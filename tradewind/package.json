@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "tsx test/run.ts"
+    "test": "tsx test/hull_static.ts && tsx test/vlm.ts && tsx test/tack.ts"
   },
   "dependencies": {
     "three": "^0.187.0"
