@@ -80,7 +80,7 @@ export const JIB_DESIGN: SailDesign = {
   density: 0.25,
 };
 
-const KEEL: FoilSpec = {
+export const KEEL: FoilSpec = {
   area: 0.56,
   span: 1.0,
   arEff: 3.0,
@@ -93,7 +93,7 @@ const KEEL: FoilSpec = {
   oswald: 0.9,
 };
 
-const RUDDER: FoilSpec = {
+export const RUDDER: FoilSpec = {
   area: 0.26,
   span: 0.85,
   arEff: 4.0,

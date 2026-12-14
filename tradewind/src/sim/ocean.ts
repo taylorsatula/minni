@@ -24,8 +24,8 @@ export interface CascadeSpec {
 
 export const DEFAULT_CASCADES: CascadeSpec[] = [
   { L: 1013, kLo: 0, kHi: 0.3, N: 128 },
-  { L: 137, kLo: 0.3, kHi: 2.4, N: 128 },
-  { L: 17.3, kLo: 2.4, kHi: 10.5, N: 64 },
+  { L: 137, kLo: 0.3, kHi: 1.4, N: 64 },
+  { L: 17.3, kLo: 1.4, kHi: 10.5, N: 64 },
 ];
 
 export class OceanCascade {

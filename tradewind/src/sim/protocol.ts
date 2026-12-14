@@ -1,0 +1,84 @@
+// Messages between the main thread (rendering, input, audio) and the simulation worker.
+
+import type { BoatControls } from './boat';
+
+export interface InitMsg {
+  type: 'init';
+  start: { x: number; z: number; heading: number };
+  weather: { aloftSpeed: number; aloftDir: number };
+  seaHours: number;
+}
+
+export interface TickMsg {
+  type: 'tick';
+  dt: number; // wall-clock seconds since the last tick
+  controls: BoatControls;
+  /** Buffers handed back for reuse after the previous state was drawn. */
+  recycle: ArrayBuffer[];
+}
+
+export interface ReadyMsg {
+  type: 'ready';
+  cascades: { L: number; N: number }[];
+  wake: { n: number; cell: number };
+  wind: { n: number; L: number; tn: number; tL: number; tu: Float32Array; tv: Float32Array };
+  terrain: { n: number; cell: number; h: Float32Array };
+}
+
+export interface HudState {
+  speed: number; // through the water, m/s
+  sog: number; // over ground, m/s
+  heading: number;
+  heel: number;
+  pitch: number;
+  tws: number;
+  twd: number; // direction the true wind comes FROM, rad (atan2 convention)
+  aws: number;
+  awa: number; // signed, + = from starboard
+  leeway: number;
+  boomAngle: number;
+  boomLimit: number;
+  mainTell: number; // flow angle at the main's luff (deg), + = drawing
+  jibTell: number;
+  mainLuff: number; // cloth motion (m/s rms) — luffing / flogging
+  jibLuff: number;
+  hs: number;
+  tp: number;
+  grounded: number;
+  boomImpulse: number;
+  jibSide: number;
+  rudder: number;
+  heelMoment: number;
+}
+
+export interface StateMsg {
+  type: 'state';
+  time: number;
+  steps: number;
+  simMs: number;
+  // boat
+  origin: number[]; // world position of the boat-frame origin
+  quat: number[];
+  vel: number[];
+  boom: number;
+  rudder: number;
+  crew: number[]; // boat frame
+  main: Float32Array; // cloth vertex positions, boat frame
+  jib: Float32Array;
+  jibClewSheet: number[]; // [port, stbd] sheet lengths
+  // sea
+  cascades: Float32Array[]; // N*N*4 (eta, Dx, Dz, 0)
+  wake: Float32Array; // n*n elevation
+  wakeOrigin: number[];
+  // air
+  windVersion: number;
+  windU?: Float32Array;
+  windV?: Float32Array;
+  turbOff: number[];
+  z0: number;
+  aloft: number[]; // speed, direction (toward)
+  hud: HudState;
+}
+
+export type ToWorker = InitMsg | TickMsg;
+export type FromWorker = ReadyMsg | StateMsg;

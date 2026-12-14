@@ -66,8 +66,8 @@ export class Atmosphere {
   // sub-grid turbulence (frozen field)
   readonly tn = 64;
   readonly tL = 640;
-  private tu!: Float32Array;
-  private tv!: Float32Array;
+  tu!: Float32Array;
+  tv!: Float32Array;
   turbOffX = 0;
   turbOffZ = 0;
   meanU = 0;

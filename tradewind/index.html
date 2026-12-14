@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>TRADEWIND</title>
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <canvas id="c"></canvas>
+    <div id="title">
+      <div class="sunset"><div class="sun"></div><div class="grid"></div></div>
+      <div class="logo">
+        <div class="word">TRADEWIND</div>
+        <div class="sub">· A SAILING SIMULATION ·</div>
+      </div>
+      <div id="status">RAISING THE SEA…</div>
+      <div class="credits">wind · waves · cloth — simulated from first principles</div>
+    </div>
+    <div id="hud">
+      <div class="panel tl">
+        <div class="big"><span id="spd">0.0</span><small>KN</small></div>
+        <div class="row">SOG <b id="sog">0.0</b> · HDG <b id="hdg">000</b>°</div>
+        <div class="row">HEEL <b id="heel">0°</b> · LEEWAY <b id="lee">0°</b></div>
+      </div>
+      <div class="panel tr">
+        <canvas id="windrose" width="150" height="150"></canvas>
+        <div class="row"><span class="dot teal"></span>TRUE <b id="tws">0</b> KN <b id="twa">0°</b></div>
+        <div class="row"><span class="dot gold"></span>APP <b id="aws">0</b> KN <b id="awa">0°</b></div>
+        <div class="row dim">SEA <b id="sea">-</b></div>
+      </div>
+      <div class="panel bl">
+        <div class="gauge"><label>MAIN</label><div class="bar"><div id="mainbar"></div><div id="mainlim" class="lim"></div></div><span id="mainval">0°</span></div>
+        <div class="gauge"><label>JIB</label><div class="bar"><div id="jibbar"></div></div><span id="jibval">0</span></div>
+        <canvas id="tells" width="200" height="60"></canvas>
+        <div id="auto">AUTO-TRIM</div>
+      </div>
+      <div id="help" class="panel br">
+        <div><b>A / D</b> tiller</div>
+        <div><b>W / S</b> trim / ease main</div>
+        <div><b>E / Q</b> trim / ease jib</div>
+        <div><b>T</b> auto-trim · <b>C</b> camera</div>
+        <div><b>drag</b> look · <b>wheel</b> zoom</div>
+        <div><b>M</b> music · <b>H</b> hide help</div>
+        <div id="perf" class="dim"></div>
+      </div>
+      <div id="msg"></div>
+    </div>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

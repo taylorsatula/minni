@@ -69,6 +69,7 @@ export class World {
   time = 0;
   private atmosClock = 0;
   private regionClock = 0;
+  private wakeClock = 0;
   regionalWind = { speed: 0, dir: 0 };
   calm: boolean;
   // ambient water plane around the boat: h = a + bx*(x-x0) + bz*(z-z0)
@@ -201,7 +202,12 @@ export class World {
       this.ocean.update(dt, this.regionalWind.speed, this.regionalWind.dir);
       this.updatePlane();
     }
-    this.stepWake(dt);
+    // the wake's waves propagate exactly in the spectral domain, so 30 Hz is plenty
+    this.wakeClock += dt;
+    if (this.wakeClock >= 1 / 30 - 1e-9) {
+      this.stepWake(this.wakeClock);
+      this.wakeClock = 0;
+    }
     b.step(dt, this.env);
   }
 }
