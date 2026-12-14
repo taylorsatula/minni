@@ -403,7 +403,8 @@ export class Boat {
     const c = this.controls;
     // crew movement toward windward
     const windward = this.boom > 0 ? -1 : 1;
-    const zt = c.hike * 1.15 * windward;
+    // the helmsman sits on the windward cockpit bench, and out on the rail when hiking
+    const zt = (0.55 + 0.6 * c.hike) * windward;
     const dz = zt - this.crewPos.z;
     if (Math.abs(dz) > 1e-4) {
       this.crewPos.z += Math.sign(dz) * Math.min(Math.abs(dz), 1.2 * h);

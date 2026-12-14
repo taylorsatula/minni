@@ -1,11 +1,12 @@
 import * as THREE from 'three';
-THREE.ColorManagement.enabled = false;
 
 import { OceanView } from './render/ocean';
 import { BoatView } from './render/boatview';
-import { makeSky, Clouds, Islands } from './render/scenery';
+import { Clouds, Islands } from './render/scenery';
+import { makeSky, makeLights, envUniforms, ENV } from './render/environment';
 import { WindLines, WindSampler } from './render/windlines';
-import { sharedUniforms } from './render/toon';
+import { BoatShadow } from './render/boatshadow';
+import { Spray } from './render/spray';
 import { Hud } from './hud';
 import { Music } from './audio';
 import { Boat } from './sim/boat';
@@ -15,8 +16,9 @@ import type { BoatControls } from './sim/boat';
 const DEG = Math.PI / 180;
 const canvas = document.getElementById('c') as HTMLCanvasElement;
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 22000);
 function resize() {
@@ -30,6 +32,8 @@ resize();
 
 const sky = makeSky();
 scene.add(sky);
+const lights = makeLights(scene);
+const windUniform = { value: new THREE.Vector2(-6, 0) };
 
 // ---- simulation worker
 const params = new URLSearchParams(location.search);
@@ -49,6 +53,8 @@ let islands: Islands;
 let clouds: Clouds;
 let windS: WindSampler;
 let windLines: WindLines;
+let spray: Spray;
+const boatShadow = new BoatShadow();
 let latest: StateMsg | null = null;
 let pending = false;
 let recycle: ArrayBuffer[] = [];
@@ -68,13 +74,15 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     scene.add(ocean.mesh);
     boat = new BoatView();
     scene.add(boat.root);
-    islands = new Islands();
+    islands = new Islands(windUniform);
     scene.add(islands.group);
     clouds = new Clouds();
     scene.add(clouds.group);
     windS = new WindSampler(m);
     windLines = new WindLines(windS);
     scene.add(windLines.mesh);
+    spray = new Spray();
+    scene.add(spray.points);
     document.getElementById('status')!.textContent = 'PRESS ENTER TO SAIL';
     document.body.classList.add('ready');
     return;
@@ -97,12 +105,13 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
 };
 
 // ---- input
+const CAMS = ['3RD-PERSON CHASE', 'ON-DECK BOW', 'WIDE'];
 const keys = new Set<string>();
 window.addEventListener('keydown', (e) => {
   keys.add(e.code);
   if (e.code === 'Enter' && info && !started) start();
   if (e.code === 'KeyT') autoTrim = !autoTrim;
-  if (e.code === 'KeyC') camMode = (camMode + 1) % 3;
+  if (e.code === 'KeyC') setCam((camMode + 1) % CAMS.length);
   if (e.code === 'KeyH') document.body.classList.toggle('nohelp');
   if (e.code === 'KeyM') music.toggle();
   if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
@@ -113,10 +122,16 @@ function start() {
   started = true;
   document.body.classList.add('playing');
   music.start();
+  hud.banner(`CAMERA: ${CAMS[camMode]}`);
+}
+function setCam(m: number) {
+  camMode = m;
+  camYaw = 0;
+  hud.banner(`CAMERA: ${CAMS[m]}`);
 }
 
 // camera: orbit with the mouse, follows the boat
-let camYaw = 0, camPitch = 0.2, camDist = 19, camMode = 0;
+let camYaw = 0, camPitch = 0.3, camDist = 14, camMode = 0;
 let dragging = false, lastX = 0, lastY = 0;
 canvas.addEventListener('pointerdown', (e) => {
   dragging = true;
@@ -136,6 +151,7 @@ canvas.addEventListener('wheel', (e) => {
   camDist = Math.max(6, Math.min(120, camDist * Math.exp(e.deltaY * 0.001)));
 });
 
+/** Sea surface height at a world point from the latest cascades (bilinear, label inversion). */
 function seaHeight(s: StateMsg, x: number, z: number) {
   if (!info) return 0;
   let px = x, pz = z, eta = 0;
@@ -148,11 +164,13 @@ function seaHeight(s: StateMsg, x: number, z: number) {
       let u = (px / L) * N, v = (pz / L) * N;
       u -= Math.floor(u / N) * N;
       v -= Math.floor(v / N) * N;
-      const i = Math.floor(u) % N, j = Math.floor(v) % N;
-      const k = (j * N + i) * 4;
-      eta += F[k];
-      dx += F[k + 1];
-      dz += F[k + 2];
+      const i0 = Math.floor(u) % N, j0 = Math.floor(v) % N, i1 = (i0 + 1) % N, j1 = (j0 + 1) % N;
+      const fu = u - Math.floor(u), fv = v - Math.floor(v);
+      const k00 = (j0 * N + i0) * 4, k10 = (j0 * N + i1) * 4, k01 = (j1 * N + i0) * 4, k11 = (j1 * N + i1) * 4;
+      const w00 = (1 - fu) * (1 - fv), w10 = fu * (1 - fv), w01 = (1 - fu) * fv, w11 = fu * fv;
+      eta += F[k00] * w00 + F[k10] * w10 + F[k01] * w01 + F[k11] * w11;
+      dx += F[k00 + 1] * w00 + F[k10 + 1] * w10 + F[k01 + 1] * w01 + F[k11 + 1] * w11;
+      dz += F[k00 + 2] * w00 + F[k10 + 2] * w10 + F[k01 + 2] * w01 + F[k11 + 2] * w11;
     }
     px = x - dx;
     pz = z - dz;
@@ -162,7 +180,6 @@ function seaHeight(s: StateMsg, x: number, z: number) {
 
 function updateControls(dt: number, s: StateMsg | null) {
   const left = keys.has('KeyA') || keys.has('ArrowLeft'), right = keys.has('KeyD') || keys.has('ArrowRight');
-  // tiller: A/left turns the bow to port
   if (left !== right) controls.steer = Math.max(-1, Math.min(1, controls.steer + (left ? -1 : 1) * 1.6 * dt));
   else controls.steer -= Math.sign(controls.steer) * Math.min(Math.abs(controls.steer), 2.2 * dt);
   if (keys.has('KeyW') || keys.has('ArrowUp')) controls.mainSheet -= 0.7 * dt;
@@ -178,20 +195,21 @@ function updateControls(dt: number, s: StateMsg | null) {
   }
   controls.mainSheet = Math.max(Boat.mainSheetMin(), Math.min(5, controls.mainSheet));
   controls.jibSheet = Math.max(0.3, Math.min(3, controls.jibSheet));
-  // crew hikes to windward as she heels
-  if (s) controls.hike = Math.max(0, Math.min(1, (Math.abs(s.hud.heel) / DEG - 2) / 8));
+  if (s) controls.hike = Math.max(0, Math.min(1, (Math.abs(s.hud.heel) / DEG - 4) / 8));
 }
 
-const clock = new THREE.Timer();
+const timer = new THREE.Timer();
 const camTarget = new THREE.Vector3();
 const camPos = new THREE.Vector3();
 let titleOrbit = 0;
 let hudClock = 0;
+let camFirst = true;
+const tmpQ = new THREE.Quaternion();
 function frame() {
   requestAnimationFrame(frame);
-  clock.update();
-  const dt = Math.min(clock.getDelta(), 0.1);
-  sharedUniforms.time.value += dt;
+  timer.update();
+  const dt = Math.min(timer.getDelta(), 0.1);
+  envUniforms.time.value += dt;
   if (!info) {
     camera.position.set(0, 3, 0);
     camera.lookAt(1, 3, 0);
@@ -210,19 +228,27 @@ function frame() {
   }
   const s = latest;
   if (s) {
-    boat.update(s);
+    const o = new THREE.Vector3(s.origin[0], s.origin[1], s.origin[2]);
+    const q = tmpQ.set(s.quat[0], s.quat[1], s.quat[2], s.quat[3]);
+    const qi = q.clone().invert();
+    // air and gravity as the crew feels them (boat frame)
+    const w10 = [0, 0], w2 = [0, 0];
+    windS.at(o.x, 10, o.z, w10);
+    windS.at(o.x, 2.2, o.z, w2);
+    windUniform.value.set(w10[0], w10[1]);
+    const windBoat = new THREE.Vector3(w2[0] - s.vel[0], -s.vel[1], w2[1] - s.vel[2]).applyQuaternion(qi);
+    const gravBoat = new THREE.Vector3(0, -9.81, 0).applyQuaternion(qi);
+    boat.update(s, dt, windBoat, gravBoat);
     const hdg = s.hud.heading;
-    const o = boat.root.position;
-    camTarget.lerp(new THREE.Vector3(o.x, o.y + 2.6, o.z), latestFirst ? 1 : 1 - Math.exp(-dt * 8));
-    latestFirst = false;
+    camTarget.lerp(new THREE.Vector3(o.x, o.y + 2.4, o.z), camFirst ? 1 : 1 - Math.exp(-dt * 8));
     if (!started) titleOrbit += dt * 0.08;
     const yaw = hdg + Math.PI + camYaw + (started ? 0 : titleOrbit + 2.2);
     if (camMode === 1) {
-      // at the helm
-      const p = new THREE.Vector3(-2.2, 1.55, s.crew[2] * 0.7).applyQuaternion(boat.root.quaternion).add(o);
-      const f = new THREE.Vector3(Math.cos(hdg + camYaw), 0, Math.sin(hdg + camYaw));
+      // on deck by the companionway, looking forward past the mast
+      const p = new THREE.Vector3(-0.55, 1.95, 0.32).applyQuaternion(q).add(o);
+      const f = new THREE.Vector3(1, 0, 0).applyAxisAngle(new THREE.Vector3(0, 1, 0), -camYaw).applyQuaternion(q);
       camera.position.copy(p);
-      camera.lookAt(p.clone().add(f.multiplyScalar(10)).add(new THREE.Vector3(0, 1.5 - camPitch * 6, 0)));
+      camera.lookAt(p.clone().add(f.multiplyScalar(10)).add(new THREE.Vector3(0, 0.6 - camPitch * 4, 0)));
     } else {
       const d = camMode === 2 ? camDist * 3 : camDist;
       const pitch = camMode === 2 ? Math.max(camPitch, 0.5) : camPitch;
@@ -232,20 +258,35 @@ function frame() {
         camTarget.z + Math.sin(yaw) * Math.cos(pitch) * d,
       );
       camPos.lerp(want, camFirst ? 1 : 1 - Math.exp(-dt * 6));
-      camFirst = false;
       const floor = seaHeight(s, camPos.x, camPos.z) + 1.0;
       if (camPos.y < floor) camPos.y = floor;
       camera.position.copy(camPos);
       camera.lookAt(camTarget);
     }
+    camFirst = false;
+    camera.updateMatrixWorld();
     sky.position.copy(camera.position);
-    ocean.setFrame(camera.position, s.turbOff, windS.mean, s.z0, o, hdg, s.hud.speed);
+    // sun and its shadows follow the boat
+    lights.sun.position.copy(o).addScaledVector(ENV.sunDir, 60);
+    lights.sun.target.position.copy(o);
+    lights.sun.target.updateMatrixWorld();
+    boat.root.updateMatrixWorld(true);
+    boatShadow.render(renderer, scene, o, ENV.sunDir);
+    ocean.setFrame({
+      renderer, dt, camPos: camera.position, turbOff: s.turbOff, meanWind: windS.mean, z0: s.z0, boat: o,
+      speed: s.hud.speed, hs: s.hud.hs, foamJ: s.foamJ, wind: w10,
+      shadow: { tex: boatShadow.rt.depthTexture!, mat: boatShadow.matrix },
+    });
+    // bow spray
+    const bowL = new THREE.Vector3(3.5, 0.22, 0);
+    const bowW = bowL.clone().applyQuaternion(q).add(o);
+    const om = new THREE.Vector3(s.angVel[0], s.angVel[1], s.angVel[2]);
+    const bowV = new THREE.Vector3(s.vel[0], s.vel[1], s.vel[2]).add(om.cross(bowW.clone().sub(o)));
+    const side = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+    spray.update(dt, bowW, bowV, seaHeight(s, bowW.x, bowW.z), side, w2, (x, z) => seaHeight(s, x, z));
     islands.update(camera.position);
     clouds.update(dt, camera.position, s.aloft[0] * 1.2, s.aloft[1]);
     windLines.update(dt, o, camera.position);
-    const w10 = [0, 0];
-    windS.at(o.x, 10, o.z, w10);
-    (sharedUniforms.windVec.value as THREE.Vector2).set(w10[0], w10[1]);
     hudClock += dt;
     if (started && hudClock > 1 / 20) {
       hud.update(s.hud, controls, autoTrim, hudClock);
@@ -257,8 +298,6 @@ function frame() {
   }
   renderer.render(scene, camera);
 }
-let camFirst = true;
-let latestFirst = true;
 frame();
 
 // for automated checks

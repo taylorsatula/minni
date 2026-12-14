@@ -60,6 +60,7 @@ export interface StateMsg {
   origin: number[]; // world position of the boat-frame origin
   quat: number[];
   vel: number[];
+  angVel: number[];
   boom: number;
   rudder: number;
   crew: number[]; // boat frame
@@ -68,13 +69,17 @@ export interface StateMsg {
   jibClewSheet: number[]; // [port, stbd] sheet lengths
   // sea
   cascades: Float32Array[]; // N*N*4 (eta, Dx, Dz, 0)
-  wake: Float32Array; // n*n elevation
+  wake: Float32Array; // n*n*2: wake elevation, hull pressure head (depth of hull below the surface)
   wakeOrigin: number[];
   // air
   windVersion: number;
   windU?: Float32Array;
   windV?: Float32Array;
   turbOff: number[];
+  regionalWind: number[]; // speed, direction (toward) of the wind driving the sea
+  /** Surface folding threshold: the area with J below this is actively breaking. */
+  foamJ: number;
+  whitecap: number; // whitecap coverage fraction for the current wind
   z0: number;
   aloft: number[]; // speed, direction (toward)
   hud: HudState;

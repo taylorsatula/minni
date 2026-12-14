@@ -3,80 +3,31 @@
 import * as THREE from 'three';
 import { buildHull, sheerHeight, deckHalfBeam, HULL } from '../sim/hull';
 import { RIG, MAIN_DESIGN, JIB_DESIGN, KEEL, RUDDER } from '../sim/boat';
-import { toonMaterial, inked, sharedUniforms, outlineMaterial, addSmoothNormals } from './toon';
-import { SKY_GLSL, TOON_GLSL } from './shaders';
+import { lambert, metal } from './environment';
+import { Crew } from './crew';
+import { BOAT_LAYER } from './boatshadow';
+import * as TX from './textures';
 import type { StateMsg } from '../sim/protocol';
 
-const INK = 0x1a1030;
-
-function hullMaterial() {
-  return new THREE.ShaderMaterial({
-    uniforms: { ...sharedUniforms },
-    vertexShader: /* glsl */ `
-      attribute float kind;
-      varying vec3 vView;
-      varying vec3 vLocal;
-      varying float vKind;
-      void main() {
-        vec4 vp = modelViewMatrix * vec4(position, 1.0);
-        vView = vp.xyz;
-        vLocal = position;
-        vKind = kind;
-        gl_Position = projectionMatrix * vp;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      varying vec3 vView;
-      varying vec3 vLocal;
-      varying float vKind;
-      ${SKY_GLSL}
-      ${TOON_GLSL}
-      void main() {
-        vec3 n = normalize(cross(dFdx(vView), dFdy(vView)));
-        vec3 v = normalize(-vView);
-        if (dot(n, v) < 0.0) n = -n;
-        vec3 sunV = normalize(mat3(viewMatrix) * sunDir);
-        vec3 base;
-        if (vKind > 1.5) {
-          // deck: warm cream with teak strakes toward the edges
-          base = vec3(0.96, 0.90, 0.76);
-          if (abs(vLocal.z) > 0.82 * (0.9 + 0.1 * smoothstep(-3.0, 3.0, vLocal.x))) base = vec3(0.72, 0.48, 0.32);
-        } else {
-          float y = vLocal.y;
-          base = vec3(0.98, 0.97, 0.95);
-          if (y < 0.34) base = vec3(0.12, 0.80, 0.78);
-          if (y < 0.27) base = vec3(0.98, 0.97, 0.95);
-          if (y < 0.10) base = vec3(1.0, 0.33, 0.62);
-          if (y < 0.03) base = vec3(0.16, 0.10, 0.36);
-        }
-        vec3 c = toonLight(base, n, v, sunV);
-        gl_FragColor = vec4(haze(c, transpose(mat3(viewMatrix)) * vView), 1.0);
-      }
-    `,
-  });
-}
+const tAt = (x: number) => (x - HULL.xStern) / (HULL.xBow - HULL.xStern);
+const deckY = (x: number) => sheerHeight(Math.max(0, Math.min(1, tAt(x))));
+const deckZ = (x: number) => deckHalfBeam(Math.max(0, Math.min(1, tAt(x))));
 
 function prism(a: THREE.Vector3, b: THREE.Vector3, ra: number, rb: number, sides = 6) {
   const g = new THREE.CylinderGeometry(rb, ra, a.distanceTo(b), sides, 1);
   const mid = a.clone().add(b).multiplyScalar(0.5);
-  const dir = b.clone().sub(a).normalize();
-  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize());
   g.applyQuaternion(q);
   g.translate(mid.x, mid.y, mid.z);
   return g;
 }
+const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 
 function finGeometry(root: number[], tip: number[], chordRoot: number, chordTip: number, thick: number) {
-  // a tapered foil slab, leading edge forward (+x), centered on the quarter chord
   const v: number[] = [];
   const sec = (p: number[], c: number) => {
     const le = p[0] + 0.3 * c, te = p[0] - 0.7 * c;
-    return [
-      [le, p[1], 0],
-      [le - 0.3 * c, p[1], thick / 2],
-      [te, p[1], 0],
-      [le - 0.3 * c, p[1], -thick / 2],
-    ];
+    return [[le, p[1], 0], [le - 0.3 * c, p[1], thick / 2], [te, p[1], 0], [le - 0.3 * c, p[1], -thick / 2]];
   };
   const A = sec(root, chordRoot), B = sec(tip, chordTip);
   for (let i = 0; i < 4; i++) {
@@ -89,71 +40,98 @@ function finGeometry(root: number[], tip: number[], chordRoot: number, chordTip:
   return g;
 }
 
+/** A tube through a polyline, re-shaped every frame (sheets). */
+class RopeMesh {
+  readonly mesh: THREE.Mesh;
+  private pos: Float32Array;
+  constructor(private n: number, private r: number, mat: THREE.Material, private sides = 5) {
+    const verts = (n + 1) * sides;
+    this.pos = new Float32Array(verts * 3);
+    const uv = new Float32Array(verts * 2);
+    const idx: number[] = [];
+    for (let i = 0; i <= n; i++)
+      for (let k = 0; k < sides; k++) {
+        uv[(i * sides + k) * 2] = i * 0.6;
+        uv[(i * sides + k) * 2 + 1] = k / sides;
+        if (i < n) {
+          const a = i * sides + k, b = i * sides + ((k + 1) % sides), c = a + sides, d = b + sides;
+          idx.push(a, c, b, b, c, d);
+        }
+      }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(this.pos, 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    g.setIndex(idx);
+    this.mesh = new THREE.Mesh(g, mat);
+    this.mesh.frustumCulled = false;
+  }
+  set(pts: THREE.Vector3[]) {
+    const n = this.n, s = this.sides;
+    const t = new THREE.Vector3(), a = new THREE.Vector3(), b = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
+    for (let i = 0; i <= n; i++) {
+      const p = pts[Math.min(i, pts.length - 1)];
+      const p0 = pts[Math.max(i - 1, 0)], p1 = pts[Math.min(i + 1, pts.length - 1)];
+      t.copy(p1).sub(p0).normalize();
+      a.crossVectors(t, Math.abs(t.y) > 0.9 ? new THREE.Vector3(1, 0, 0) : up).normalize();
+      b.crossVectors(t, a);
+      for (let k = 0; k < s; k++) {
+        const ang = (k / s) * Math.PI * 2, c = Math.cos(ang) * this.r, sn = Math.sin(ang) * this.r;
+        const o = (i * s + k) * 3;
+        this.pos[o] = p.x + a.x * c + b.x * sn;
+        this.pos[o + 1] = p.y + a.y * c + b.y * sn;
+        this.pos[o + 2] = p.z + a.z * c + b.z * sn;
+      }
+    }
+    (this.mesh.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+  }
+}
+
+/** Points along a hanging rope from a to b with a given slack (parabolic sag). */
+function hang(a: THREE.Vector3, b: THREE.Vector3, slack: number, n: number, floorY = -1e9) {
+  const d = a.distanceTo(b);
+  const sag = Math.min(0.9, Math.sqrt(Math.max(0, slack) * d * 0.375));
+  const out: THREE.Vector3[] = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    const p = a.clone().lerp(b, t);
+    p.y = Math.max(floorY, p.y - sag * 4 * t * (1 - t));
+    out.push(p);
+  }
+  return out;
+}
+
 class SailMesh {
   readonly geo: THREE.BufferGeometry;
   readonly mesh: THREE.Mesh;
-  readonly edges: THREE.LineSegments;
-  private map: Int32Array;
-  private edgeMap: Int32Array;
-  constructor(rows: number, cols: number, colorAt: (r: number, c: number) => THREE.Color) {
-    const quads = rows * cols;
-    this.map = new Int32Array(quads * 6);
-    const col = new Float32Array(quads * 6 * 3);
-    const idx = (r: number, c: number) => r * (cols + 1) + c;
-    let o = 0;
-    for (let r = 0; r < rows; r++)
-      for (let c = 0; c < cols; c++) {
-        const a = idx(r, c), b = idx(r, c + 1), cc = idx(r + 1, c + 1), d = idx(r + 1, c);
-        const k = colorAt(r, c);
-        for (const v of [a, b, cc, a, cc, d]) {
-          this.map[o] = v;
-          col[o * 3] = k.r;
-          col[o * 3 + 1] = k.g;
-          col[o * 3 + 2] = k.b;
-          o++;
-        }
+  constructor(rows: number, cols: number, tex: THREE.Texture) {
+    const nv = (rows + 1) * (cols + 1);
+    const uv = new Float32Array(nv * 2);
+    const idx: number[] = [];
+    const id = (r: number, c: number) => r * (cols + 1) + c;
+    for (let r = 0; r <= rows; r++)
+      for (let c = 0; c <= cols; c++) {
+        uv[id(r, c) * 2] = c / cols;
+        uv[id(r, c) * 2 + 1] = r / rows;
+        if (r < rows && c < cols) idx.push(id(r, c), id(r, c + 1), id(r + 1, c + 1), id(r, c), id(r + 1, c + 1), id(r + 1, c));
       }
     this.geo = new THREE.BufferGeometry();
-    this.geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(quads * 18), 3));
-    this.geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    const mat = toonMaterial({ vertexColors: true, side: THREE.DoubleSide, translucent: 0.5, emissive: 0.22 });
-    // the luff rides in the mast groove and the foot on the boom: let the spars win
+    this.geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(nv * 3), 3));
+    this.geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    this.geo.setIndex(idx);
+    // thin Dacron lets light through: the shaded side still glows with the cloth's own colour
+    const mat = lambert({ map: tex, side: THREE.DoubleSide, emissive: 0xfff3e0, emissiveIntensity: 0.42 });
+    mat.emissiveMap = tex;
     mat.polygonOffset = true;
     mat.polygonOffsetFactor = 2;
     mat.polygonOffsetUnits = 2;
+    mat.shadowSide = THREE.DoubleSide;
     this.mesh = new THREE.Mesh(this.geo, mat);
     this.mesh.frustumCulled = false;
-    // outline along the sail's edges
-    const e: number[] = [];
-    for (let c = 0; c < cols; c++) e.push(idx(0, c), idx(0, c + 1), idx(rows, c), idx(rows, c + 1));
-    for (let r = 0; r < rows; r++) e.push(idx(r, cols), idx(r + 1, cols), idx(r, 0), idx(r + 1, 0));
-    // seams / battens
-    for (let r = 1; r < rows; r++) for (let c = 0; c < cols; c++) e.push(idx(r, c), idx(r, c + 1));
-    this.edgeMap = Int32Array.from(e);
-    const eg = new THREE.BufferGeometry();
-    eg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(e.length * 3), 3));
-    this.edges = new THREE.LineSegments(eg, new THREE.LineBasicMaterial({ color: 0x3a2a55, transparent: true, opacity: 0.55 }));
-    this.edges.frustumCulled = false;
   }
   update(p: Float32Array) {
     const a = this.geo.getAttribute('position') as THREE.BufferAttribute;
-    const arr = a.array as Float32Array;
-    for (let i = 0; i < this.map.length; i++) {
-      const v = this.map[i] * 3;
-      arr[i * 3] = p[v];
-      arr[i * 3 + 1] = p[v + 1];
-      arr[i * 3 + 2] = p[v + 2];
-    }
+    (a.array as Float32Array).set(p);
     a.needsUpdate = true;
-    const ea = this.edges.geometry.getAttribute('position') as THREE.BufferAttribute;
-    const ed = ea.array as Float32Array;
-    for (let i = 0; i < this.edgeMap.length; i++) {
-      const v = this.edgeMap[i] * 3;
-      ed[i * 3] = p[v];
-      ed[i * 3 + 1] = p[v + 1];
-      ed[i * 3 + 2] = p[v + 2];
-    }
-    ea.needsUpdate = true;
   }
 }
 
@@ -163,184 +141,265 @@ export class BoatView {
   private rudder = new THREE.Group();
   private main: SailMesh;
   private jib: SailMesh;
-  private crew = new THREE.Group();
-  private crewTorso = new THREE.Group();
-  private lines: THREE.LineSegments;
-  private linePos: Float32Array;
-  private fairlead = (side: number) => new THREE.Vector3(RIG.fairleadX, RIG.fairleadY, side * RIG.fairleadZ);
+  readonly crew = new Crew();
+  private rigging: THREE.LineSegments;
+  private rigPos: Float32Array;
+  private ropes: RopeMesh[] = [];
+  private tillerLen = 1.25;
+  private stockTop = 0;
 
   constructor() {
-    // hull (the physics mesh)
+    const gel = TX.gelcoat(), teakT = TX.teak(), alu = TX.aluminium();
+    const white = lambert({ map: gel, vertexColors: true });
+    const teak = lambert({ map: teakT });
+    const teakDark = lambert({ map: teakT, color: 0xe8d2b8 });
+    const spar = lambert({ map: alu });
+    const steel = metal(0xc8ced4, 80);
+    const winchMat = metal(0xd8b25a, 70);
+    const black = lambert({ color: 0x1b2430 });
+
+    // hull (the physics mesh): white topsides, navy antifouling below the waterline,
+    // off-white non-skid deck
     const h = buildHull();
-    const pos: number[] = [], kind: number[] = [];
+    const pos: number[] = [], uv: number[] = [], col: number[] = [];
+    const cTop = new THREE.Color(0xffffff), cDeck = new THREE.Color(0xeee7d8), cBottom = new THREE.Color(0x24375c);
     for (let t = 0; t < h.tris.length / 3; t++) {
+      let cy = 0;
+      for (let k = 0; k < 3; k++) cy += h.verts[h.tris[t * 3 + k] * 3 + 1] / 3;
+      const kind = h.triKind[t];
+      const c = kind === 2 ? cDeck : cy < 0.02 ? cBottom : cTop;
       for (let k = 0; k < 3; k++) {
         const i = h.tris[t * 3 + k];
-        pos.push(h.verts[i * 3], h.verts[i * 3 + 1], h.verts[i * 3 + 2]);
-        kind.push(h.triKind[t]);
+        const x = h.verts[i * 3], y = h.verts[i * 3 + 1], z = h.verts[i * 3 + 2];
+        pos.push(x, y, z);
+        if (kind === 2) uv.push(x / 1.3, z / 1.3);
+        else uv.push(x / 2.5, y / 2.5 + z * 0.01);
+        col.push(c.r, c.g, c.b);
       }
     }
     const hg = new THREE.BufferGeometry();
     hg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    hg.setAttribute('kind', new THREE.Float32BufferAttribute(kind, 1));
-    this.root.add(inked(hg, hullMaterial(), 0.02));
+    hg.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    hg.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    this.root.add(new THREE.Mesh(hg, white));
 
-    // cabin trunk
-    const cab = this.cabin();
-    this.root.add(inked(cab, toonMaterial({ vertexColors: true }), 0.015));
+    // teak toe rails along the sheer
+    for (const s of [-1, 1]) {
+      const pts: THREE.Vector3[] = [];
+      for (let i = 0; i <= 24; i++) {
+        const x = HULL.xStern + 0.05 + (i / 24) * (HULL.xBow - HULL.xStern - 0.15);
+        pts.push(V(x, deckY(x) + 0.03, s * (deckZ(x) - 0.03)));
+      }
+      const rail = new RopeMesh(24, 0.035, teak, 4);
+      rail.set(pts);
+      this.root.add(rail.mesh);
+    }
+
+    // cabin trunk with portlights, companionway and handrails
+    this.root.add(this.cabin(white, teak, black));
+    // cockpit: coamings, benches, teak sole
+    const cx0 = -3.25, cx1 = -0.95;
+    for (const s of [-1, 1]) {
+      const zc = s * 0.8;
+      const co = new THREE.BoxGeometry(cx1 - cx0, 0.26, 0.05);
+      co.translate((cx0 + cx1) / 2, deckY(-2) + 0.13, zc);
+      this.root.add(new THREE.Mesh(co, white));
+      const bench = new THREE.BoxGeometry(cx1 - cx0 - 0.3, 0.05, 0.38);
+      bench.translate((cx0 + cx1) / 2 + 0.1, deckY(-2) + 0.04, s * 0.58);
+      this.root.add(new THREE.Mesh(bench, teak));
+    }
+    const sole = new THREE.BoxGeometry(cx1 - cx0 - 0.2, 0.02, 0.75);
+    sole.translate((cx0 + cx1) / 2, deckY(-2) + 0.005, 0);
+    this.root.add(new THREE.Mesh(sole, teakDark));
+    // primary winches on the coamings, halyard winches by the mast
+    const winch = (x: number, y: number, z: number, r = 0.075) => {
+      const g = new THREE.CylinderGeometry(r * 0.85, r, r * 1.6, 8);
+      g.translate(x, y + r * 0.8, z);
+      this.root.add(new THREE.Mesh(g, winchMat));
+    };
+    for (const s of [-1, 1]) {
+      winch(-1.45, deckY(-2) + 0.26, s * 0.8);
+      winch(0.55, deckY(0.5) + 0.37, s * 0.3, 0.05);
+    }
+
+    // stanchions, lifelines and pulpits
+    const stX = [2.35, 1.0, -0.4, -1.8, -2.95];
+    const top1 = 0.6, mid = 0.32;
+    const lifeTop: THREE.Vector3[][] = [[], []], lifeMid: THREE.Vector3[][] = [[], []];
+    for (const [si, s] of [[0, -1], [1, 1]] as [number, number][]) {
+      for (const x of stX) {
+        const b = V(x, deckY(x), s * (deckZ(x) - 0.07));
+        const tp = V(x, deckY(x) + top1, s * (deckZ(x) - 0.04));
+        this.root.add(new THREE.Mesh(prism(b, tp, 0.014, 0.012, 5), steel));
+        lifeTop[si].push(tp);
+        lifeMid[si].push(V(x, deckY(x) + mid, s * (deckZ(x) - 0.055)));
+      }
+    }
+    // bow pulpit: a hoop around the stem
+    const bow: THREE.Vector3[] = [];
+    for (let i = 0; i <= 8; i++) {
+      const a = -Math.PI / 2 + (i / 8) * Math.PI;
+      bow.push(V(3.05 + 0.5 * Math.cos(a), deckY(3.3) + top1 + 0.05, 0.42 * Math.sin(a)));
+    }
+    const stern: THREE.Vector3[] = [];
+    for (let i = 0; i <= 8; i++) {
+      const a = Math.PI / 2 + (i / 8) * Math.PI;
+      stern.push(V(-3.2 + 0.35 * Math.cos(a), deckY(-3.4) + top1, 0.85 * Math.sin(a)));
+    }
+    const tube = (pts: THREE.Vector3[], r: number, mat: THREE.Material) => {
+      const t = new RopeMesh(pts.length - 1, r, mat, 5);
+      t.set(pts);
+      this.root.add(t.mesh);
+    };
+    tube(bow, 0.016, steel);
+    tube(stern, 0.016, steel);
+    for (const p of [bow[0], bow[8], V(3.3, deckY(3.3) + top1 + 0.05, 0)]) this.root.add(new THREE.Mesh(prism(V(p.x, deckY(p.x), p.z), p, 0.014, 0.014, 5), steel));
+    for (const p of [stern[0], stern[8], stern[4]]) this.root.add(new THREE.Mesh(prism(V(p.x, deckY(p.x), p.z * 0.95), p, 0.014, 0.014, 5), steel));
+    for (const si of [0, 1]) {
+      const s = si ? 1 : -1;
+      const fwd = s < 0 ? bow[0] : bow[8], aft = s < 0 ? stern[8] : stern[0];
+      tube([fwd, ...lifeTop[si], aft], 0.006, steel);
+      tube([fwd.clone().setY(fwd.y - 0.28), ...lifeMid[si], aft.clone().setY(aft.y - 0.28)], 0.006, steel);
+    }
 
     // keel fin and bulb
-    const white = toonMaterial({ color: 0x2a1f4a });
-    const keel = finGeometry(KEEL.root, KEEL.tip, 0.68, 0.5, 0.08);
-    this.root.add(inked(keel, white, 0.012));
+    const lead = lambert({ color: 0x24375c });
+    this.root.add(new THREE.Mesh(finGeometry(KEEL.root, KEEL.tip, 0.68, 0.5, 0.08), lead));
     const bulb = new THREE.SphereGeometry(1, 8, 5);
     bulb.scale(0.55, 0.13, 0.15);
     bulb.translate(-0.42, -1.3, 0);
-    this.root.add(inked(bulb, white, 0.012));
+    this.root.add(new THREE.Mesh(bulb, lead));
 
-    // rudder (rotates about its stock) and tiller
+    // rudder on its stock, tiller
     const rb = finGeometry([0, 0, 0], [RUDDER.tip[0] - RUDDER.root[0], RUDDER.tip[1] - RUDDER.root[1], 0], 0.36, 0.26, 0.04);
     this.rudder.position.set(RUDDER.root[0], RUDDER.root[1], 0);
-    this.rudder.add(inked(rb, white, 0.01));
-    const stockTop = sheerHeight(0) - RUDDER.root[1] + 0.08;
-    const stock = prism(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, stockTop, 0), 0.03, 0.03);
-    this.rudder.add(new THREE.Mesh(stock, toonMaterial({ color: 0x5a3a2a })));
-    const tiller = prism(new THREE.Vector3(0, stockTop, 0), new THREE.Vector3(1.25, stockTop + 0.18, 0), 0.035, 0.025);
-    this.rudder.add(inked(tiller, toonMaterial({ color: 0xc8874f }), 0.008));
+    this.rudder.add(new THREE.Mesh(rb, lead));
+    this.stockTop = deckY(-3.3) - RUDDER.root[1] + 0.12;
+    this.rudder.add(new THREE.Mesh(prism(V(0, 0, 0), V(0, this.stockTop, 0), 0.03, 0.03), steel));
+    this.rudder.add(new THREE.Mesh(prism(V(0, this.stockTop, 0), V(this.tillerLen, this.stockTop + 0.16, 0), 0.03, 0.022), teak));
     this.root.add(this.rudder);
 
-    // mast and boom
-    const spar = toonMaterial({ color: 0xd8d4e8 });
-    const mast = prism(new THREE.Vector3(RIG.mastX, RIG.mastBase, 0), new THREE.Vector3(RIG.mastX, RIG.mastTop, 0), 0.07, 0.045);
-    this.root.add(inked(mast, spar, 0.008));
-    const spreader = prism(new THREE.Vector3(RIG.mastX - 0.05, 5.6, -0.7), new THREE.Vector3(RIG.mastX - 0.05, 5.6, 0.7), 0.02, 0.02, 4);
-    this.root.add(new THREE.Mesh(spreader, spar));
-    const boomG = prism(new THREE.Vector3(0, 0, 0), new THREE.Vector3(-RIG.boomLen - 0.1, 0, 0), 0.06, 0.05);
-    this.boom.add(inked(boomG, spar, 0.008));
+    // mast, spreaders, boom
+    this.root.add(new THREE.Mesh(prism(V(RIG.mastX, RIG.mastBase, 0), V(RIG.mastX, RIG.mastTop, 0), 0.065, 0.045), spar));
+    this.root.add(new THREE.Mesh(prism(V(RIG.mastX - 0.05, 5.6, -0.7), V(RIG.mastX - 0.05, 5.6, 0.7), 0.018, 0.018, 4), spar));
+    this.boom.add(new THREE.Mesh(prism(V(0, 0, 0), V(-RIG.boomLen - 0.1, 0, 0), 0.055, 0.045), spar));
     this.boom.position.set(RIG.mastX - 0.05, MAIN_DESIGN.luffBottom[1] - 0.075, 0);
     this.root.add(this.boom);
 
-    // sails: off-white cloth with vaporwave stripes
-    const cream = new THREE.Color(0xfff6ea), pink = new THREE.Color(0xff4f9a), teal = new THREE.Color(0x19d3c5), sun = new THREE.Color(0xffb347);
-    this.main = new SailMesh(MAIN_DESIGN.rows, MAIN_DESIGN.cols, (r, c) => {
-      // a sunset stripe climbing toward the leech
-      if (r === 1 && c >= 2) return pink;
-      if (r === 2 && c >= 3) return sun;
-      if (r === 3 && c >= 4) return teal;
-      return cream;
+    // sails: Dacron with cross-cut seams, the main's leech panels in teal, orange, pink
+    this.main = new SailMesh(MAIN_DESIGN.rows, MAIN_DESIGN.cols, TX.sailcloth(MAIN_DESIGN.rows, [
+      { row: 2, from: 0.48, color: 0xec4a8b },
+      { row: 3, from: 0.52, color: 0xf6a23a },
+      { row: 4, from: 0.56, color: 0x2fbfb4 },
+    ]));
+    this.jib = new SailMesh(JIB_DESIGN.rows, JIB_DESIGN.cols, TX.sailcloth(JIB_DESIGN.rows, [], 0x2f7f9f));
+    this.root.add(this.main.mesh, this.jib.mesh);
+
+    this.root.add(this.crew.root);
+
+    // standing rigging (wire)
+    this.rigPos = new Float32Array(16 * 6);
+    const rg = new THREE.BufferGeometry();
+    rg.setAttribute('position', new THREE.BufferAttribute(this.rigPos, 3));
+    this.rigging = new THREE.LineSegments(rg, new THREE.LineBasicMaterial({ color: 0x8e979f }));
+    this.rigging.frustumCulled = false;
+    this.root.add(this.rigging);
+    // running rigging (rope): mainsheet tackle, two jib sheets
+    const ropeMat = lambert({ map: TX.rope(0x2b4f8a) });
+    for (let i = 0; i < 4; i++) {
+      const r = new RopeMesh(10, 0.011, ropeMat, 5);
+      this.ropes.push(r);
+      this.root.add(r.mesh);
+    }
+
+    this.root.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) {
+        o.castShadow = true;
+        o.receiveShadow = true;
+        o.layers.enable(BOAT_LAYER);
+      }
     });
-    this.jib = new SailMesh(JIB_DESIGN.rows, JIB_DESIGN.cols, (r) => (r === 0 ? teal : cream));
-    this.root.add(this.main.mesh, this.main.edges, this.jib.mesh, this.jib.edges);
-
-    // crew
-    this.buildCrew();
-    this.root.add(this.crew);
-
-    // standing and running rigging
-    const segs = 14;
-    this.linePos = new Float32Array(segs * 2 * 3 * 4);
-    const lg = new THREE.BufferGeometry();
-    lg.setAttribute('position', new THREE.BufferAttribute(this.linePos, 3));
-    this.lines = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: INK }));
-    this.lines.frustumCulled = false;
-    this.root.add(this.lines);
-    void outlineMaterial;
-    void addSmoothNormals;
   }
 
-  private cabin() {
-    // trapezoid trunk on the deck, with a sloped front
+  private cabin(white: THREE.Material, teak: THREE.Material, black: THREE.Material) {
+    const g = new THREE.Group();
     const x0 = -0.9, x1 = 1.55, x2 = 2.0;
-    const tAt = (x: number) => (x - HULL.xStern) / (HULL.xBow - HULL.xStern);
-    const yDeck = (x: number) => sheerHeight(tAt(x)) - 0.03;
-    const w = (x: number) => Math.min(0.78, deckHalfBeam(tAt(x)) - 0.32);
-    const top = 0.34;
+    const w = (x: number) => Math.min(0.78, deckZ(x) - 0.34);
+    const top = 0.36;
     const P = [
-      [x0, yDeck(x0), -w(x0)], [x0, yDeck(x0), w(x0)], [x2, yDeck(x2), w(x2) * 0.75], [x2, yDeck(x2), -w(x2) * 0.75],
-      [x0, yDeck(x0) + top, -w(x0) + 0.08], [x0, yDeck(x0) + top, w(x0) - 0.08], [x1, yDeck(x1) + top - 0.03, w(x1) * 0.8 - 0.08], [x1, yDeck(x1) + top - 0.03, -w(x1) * 0.8 + 0.08],
+      [x0, deckY(x0) - 0.03, -w(x0)], [x0, deckY(x0) - 0.03, w(x0)], [x2, deckY(x2) - 0.03, w(x2) * 0.75], [x2, deckY(x2) - 0.03, -w(x2) * 0.75],
+      [x0, deckY(x0) + top, -w(x0) + 0.08], [x0, deckY(x0) + top, w(x0) - 0.08], [x1, deckY(x1) + top - 0.03, w(x1) * 0.8 - 0.08], [x1, deckY(x1) + top - 0.03, -w(x1) * 0.8 + 0.08],
     ];
     const quads = [[0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7], [4, 5, 6, 7]];
-    const v: number[] = [], col: number[] = [];
-    const cTop = new THREE.Color(0xf5efe0), cSide = new THREE.Color(0xfffcf5);
-    for (const [a, b, c, d] of quads) {
-      const cc = a === 4 ? cTop : cSide;
-      for (const i of [a, b, c, a, c, d]) {
+    const v: number[] = [], uv: number[] = [], c: number[] = [];
+    for (const q of quads)
+      for (const i of [q[0], q[1], q[2], q[0], q[2], q[3]]) {
         v.push(...P[i]);
-        col.push(cc.r, cc.g, cc.b);
+        uv.push(P[i][0] / 1.5 + P[i][2] * 0.2, P[i][1] / 1.5 + P[i][2] * 0.3);
+        c.push(1, 1, 1);
       }
-    }
-    // portholes as dark quads on each side
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(c, 3));
+    g.add(new THREE.Mesh(geo, white));
+    // portlights
+    for (const s of [-1, 1])
+      for (const px of [-0.35, 0.3, 0.95]) {
+        const y = deckY(px) + 0.18, z = s * (w(px) - 0.005);
+        const port = new THREE.BoxGeometry(0.34, 0.1, 0.02);
+        port.translate(px, y, z);
+        g.add(new THREE.Mesh(port, black));
+      }
+    // companionway: dark opening in the aft face, teak frame, sliding hatch on the roof
+    const yb = deckY(x0);
+    const open = new THREE.BoxGeometry(0.02, 0.32, 0.52);
+    open.translate(x0 - 0.005, yb + 0.16, 0);
+    g.add(new THREE.Mesh(open, black));
     for (const s of [-1, 1]) {
-      for (const px of [-0.4, 0.3, 0.95]) {
-        const y = yDeck(px) + 0.17, z = s * (w(px) - 0.02 + 0.005);
-        const q = [[px - 0.16, y - 0.05, z], [px + 0.16, y - 0.05, z], [px + 0.16, y + 0.05, z], [px - 0.16, y + 0.05, z]];
-        for (const i of [0, 1, 2, 0, 2, 3]) {
-          v.push(...q[i]);
-          col.push(0.12, 0.1, 0.3);
-        }
-      }
+      const jamb = new THREE.BoxGeometry(0.05, 0.36, 0.05);
+      jamb.translate(x0 - 0.01, yb + 0.17, s * 0.28);
+      g.add(new THREE.Mesh(jamb, teak));
     }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
-    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    const hatch = new THREE.BoxGeometry(0.75, 0.05, 0.62);
+    hatch.translate(x0 + 0.45, yb + top + 0.03, 0);
+    g.add(new THREE.Mesh(hatch, white));
+    const hatchOpen = new THREE.BoxGeometry(0.5, 0.01, 0.48);
+    hatchOpen.translate(x0 + 0.2, yb + top + 0.005, 0);
+    g.add(new THREE.Mesh(hatchOpen, black));
+    // handrails along the roof
+    for (const s of [-1, 1]) {
+      const hr = new THREE.BoxGeometry(1.7, 0.05, 0.04);
+      hr.translate(0.45, deckY(0.4) + top + 0.04, s * 0.5);
+      g.add(new THREE.Mesh(hr, teak));
+    }
     return g;
   }
 
-  private buildCrew() {
-    const skin = toonMaterial({ color: 0xc98b62 });
-    const jacket = toonMaterial({ color: 0xff5fa2 });
-    const pants = toonMaterial({ color: 0x2b3d8f });
-    const cap = toonMaterial({ color: 0x19d3c5 });
-    // seated on the rail: hips at origin, legs into the cockpit
-    const legs = new THREE.BoxGeometry(0.5, 0.16, 0.34);
-    legs.translate(0.2, 0.02, 0);
-    this.crew.add(inked(legs, pants, 0.01));
-    const torso = new THREE.BoxGeometry(0.26, 0.55, 0.36);
-    torso.translate(0, 0.3, 0);
-    this.crewTorso.add(inked(torso, jacket, 0.01));
-    const head = new THREE.IcosahedronGeometry(0.13, 0);
-    head.translate(0, 0.7, 0);
-    this.crewTorso.add(inked(head, skin, 0.008));
-    const capG = new THREE.CylinderGeometry(0.12, 0.13, 0.08, 7);
-    capG.translate(0, 0.8, 0);
-    this.crewTorso.add(inked(capG, cap, 0.008));
-    const brim = new THREE.BoxGeometry(0.16, 0.02, 0.16);
-    brim.translate(0.13, 0.77, 0);
-    this.crewTorso.add(new THREE.Mesh(brim, cap));
-    const arm = new THREE.BoxGeometry(0.42, 0.09, 0.09);
-    arm.translate(0.2, 0.42, 0);
-    this.crewTorso.add(inked(arm, jacket, 0.008));
-    this.crew.add(this.crewTorso);
+  tillerGrip(rudder: number) {
+    const L = this.tillerLen * 0.85;
+    return V(RUDDER.root[0] + L * Math.cos(rudder), RUDDER.root[1] + this.stockTop + 0.13, -L * Math.sin(rudder));
   }
 
-  update(s: StateMsg) {
+  update(s: StateMsg, dt: number, windBoat: THREE.Vector3, gravBoat: THREE.Vector3) {
     this.root.position.set(s.origin[0], s.origin[1], s.origin[2]);
     this.root.quaternion.set(s.quat[0], s.quat[1], s.quat[2], s.quat[3]);
     this.boom.rotation.y = s.boom;
     this.rudder.rotation.y = s.rudder;
     this.main.update(s.main);
     this.jib.update(s.jib);
-    // crew sits on the windward rail, leaning out as they hike
-    const side = Math.sign(s.crew[2]) || 1;
-    const out = Math.min(1, Math.abs(s.crew[2]) / 1.15);
-    this.crew.position.set(s.crew[0], 0.66, s.crew[2] * 0.85);
-    this.crew.rotation.y = side > 0 ? -Math.PI / 2 : Math.PI / 2;
-    this.crewTorso.rotation.z = 0;
-    this.crewTorso.rotation.x = 0;
-    this.crew.rotation.z = 0;
-    this.crewTorso.rotation.set(0, 0, 0);
-    // lean outboard: in crew frame the outboard direction is -x after the yaw above
-    this.crewTorso.rotation.z = out * 0.75;
-    this.updateLines(s);
+    const windward = s.boom > 0 ? -1 : 1;
+    const hike = Math.max(0, Math.min(1, (Math.abs(s.crew[2]) - 0.55) / 0.6));
+    this.crew.update(dt, s.crew, windward, hike, this.tillerGrip(s.rudder), windBoat, gravBoat);
+    this.updateRigging(s);
   }
 
-  private updateLines(s: StateMsg) {
-    const L = this.linePos;
+  private updateRigging(s: StateMsg) {
+    const L = this.rigPos;
     let o = 0;
-    const seg = (a: THREE.Vector3 | number[], b: THREE.Vector3 | number[]) => {
-      const A = a instanceof THREE.Vector3 ? [a.x, a.y, a.z] : a, B = b instanceof THREE.Vector3 ? [b.x, b.y, b.z] : b;
-      L[o++] = A[0]; L[o++] = A[1]; L[o++] = A[2];
-      L[o++] = B[0]; L[o++] = B[1]; L[o++] = B[2];
+    const seg = (a: number[], b: number[]) => {
+      L[o++] = a[0]; L[o++] = a[1]; L[o++] = a[2];
+      L[o++] = b[0]; L[o++] = b[1]; L[o++] = b[2];
     };
     const mx = RIG.mastX;
     seg(RIG.stemhead, RIG.forestayTop);
@@ -350,34 +409,22 @@ export class BoatView {
       seg([mx - 0.05, 5.6, z * 0.7], [mx - 0.25, 0.8, z * 1.18]);
       seg([mx, 5.6, 0], [mx - 0.25, 0.8, z * 1.18]);
     }
-    // mainsheet: boom end to traveler
-    const b = s.boom;
-    const be = new THREE.Vector3(mx - 0.05 - RIG.boomLen * Math.cos(b), MAIN_DESIGN.luffBottom[1] - 0.05, RIG.boomLen * Math.sin(b));
-    const tr = new THREE.Vector3(RIG.travelerX, RIG.travelerY + 0.1, 0);
-    seg(be, tr);
-    seg(be.clone().add(new THREE.Vector3(0.05, 0, 0)), tr.clone().add(new THREE.Vector3(0.05, 0, 0)));
-    // jib sheets from the clew
-    const C = JIB_DESIGN.cols;
-    const ci = C * 3; // row 0, col C
-    const clew = new THREE.Vector3(s.jib[ci], s.jib[ci + 1], s.jib[ci + 2]);
-    for (const side of [-1, 1]) {
-      const f = this.fairlead(side);
-      const len = side > 0 ? s.jibClewSheet[1] : s.jibClewSheet[0];
-      const d = clew.distanceTo(f);
-      const slack = Math.max(0, len - d);
-      const sag = Math.min(0.8, Math.sqrt(Math.max(0, slack) * d * 0.4));
-      const n = 3;
-      let prev = clew.clone();
-      for (let k = 1; k <= n; k++) {
-        const t = k / n;
-        const p = clew.clone().lerp(f, t);
-        p.y -= sag * 4 * t * (1 - t);
-        p.y = Math.max(p.y, 0.86);
-        seg(prev, p);
-        prev = p;
-      }
-    }
     while (o < L.length) L[o++] = 0;
-    (this.lines.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+    (this.rigging.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+    // mainsheet: two parts from the boom end down to the traveler
+    const b = s.boom;
+    const be = V(mx - 0.05 - (RIG.boomLen - 0.05) * Math.cos(b), MAIN_DESIGN.luffBottom[1] - 0.12, (RIG.boomLen - 0.05) * Math.sin(b));
+    const tr = V(RIG.travelerX, RIG.travelerY + 0.12, 0);
+    this.ropes[0].set(hang(be, tr, 0, 10));
+    this.ropes[1].set(hang(be.clone().add(V(0.06, 0, 0)), tr.clone().add(V(0.06, 0, 0)), 0, 10));
+    // jib sheets: clew to fairlead, the lazy one sags across the deck
+    const ci = JIB_DESIGN.cols * 3;
+    const clew = V(s.jib[ci], s.jib[ci + 1], s.jib[ci + 2]);
+    for (const [k, side] of [[2, -1], [3, 1]] as [number, number][]) {
+      const f = V(RIG.fairleadX, RIG.fairleadY + 0.03, side * RIG.fairleadZ);
+      const len = side > 0 ? s.jibClewSheet[1] : s.jibClewSheet[0];
+      const pts = hang(clew, f, len - clew.distanceTo(f), 10, deckY(1) + 0.02);
+      this.ropes[k].set(pts);
+    }
   }
 }

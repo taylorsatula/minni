@@ -13,6 +13,18 @@ export class Hud {
   private msgTimer = 0;
   private lastMsg = '';
   private t = 0;
+  private bannerTimer = 0;
+
+  /** Full-width notice, e.g. on a camera change. */
+  banner(text: string) {
+    const b = $('banner');
+    $('bannertext').textContent = text;
+    b.classList.remove('show');
+    void b.offsetWidth;
+    b.classList.add('show');
+    window.clearTimeout(this.bannerTimer);
+    this.bannerTimer = window.setTimeout(() => b.classList.remove('show'), 1700);
+  }
 
   update(h: HudState, ctl: { mainSheet: number; jibSheet: number; steer: number }, auto: boolean, dt: number) {
     this.t += dt;
@@ -57,7 +69,7 @@ export class Hud {
     g.save();
     g.translate(c, c);
     // dial
-    g.strokeStyle = 'rgba(255,255,255,0.35)';
+    g.strokeStyle = 'rgba(160,220,235,0.45)';
     g.lineWidth = 1;
     g.beginPath();
     g.arc(0, 0, 60, 0, Math.PI * 2);
@@ -71,7 +83,7 @@ export class Hud {
     }
     // boat, bow up
     g.fillStyle = '#fff6ea';
-    g.strokeStyle = '#1a1030';
+    g.strokeStyle = '#0b2236';
     g.lineWidth = 2;
     g.beginPath();
     g.moveTo(0, -26);

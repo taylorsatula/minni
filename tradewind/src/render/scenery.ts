@@ -1,35 +1,9 @@
-// Sky dome, drifting cumulus, and the islands with their palms.
+// Drifting cumulus, and the islands with their palms and boulders.
 
 import * as THREE from 'three';
 import { ISLANDS, terrainHeight, WORLD_SIZE, vnoise } from '../sim/terrain';
-import { toonMaterial, sharedUniforms } from './toon';
-import { SKY_GLSL } from './shaders';
-
-export function makeSky() {
-  const geo = new THREE.SphereGeometry(10000, 32, 16);
-  const mat = new THREE.ShaderMaterial({
-    uniforms: { ...sharedUniforms },
-    side: THREE.BackSide,
-    depthWrite: false,
-    vertexShader: /* glsl */ `
-      varying vec3 vDir;
-      void main() {
-        vDir = position;
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        gl_Position = projectionMatrix * viewMatrix * wp;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      varying vec3 vDir;
-      ${SKY_GLSL}
-      void main() { gl_FragColor = vec4(skyColor(normalize(vDir)), 1.0); }
-    `,
-  });
-  const m = new THREE.Mesh(geo, mat);
-  m.renderOrder = -10;
-  m.frustumCulled = false;
-  return m;
-}
+import { lambert, addSway } from './environment';
+import * as TX from './textures';
 
 function hash(i: number) {
   const x = Math.sin(i * 127.1 + 311.7) * 43758.5453;
@@ -42,7 +16,7 @@ export class Clouds {
   private items: { mesh: THREE.Object3D; x: number; z: number }[] = [];
   private readonly tile = 16000;
   constructor(count = 46) {
-    const mat = toonMaterial({ color: 0xffffff, emissive: 0.25 });
+    const mat = lambert({ color: 0xffffff, emissive: 0x9fb4cc, emissiveIntensity: 0.45 });
     for (let i = 0; i < count; i++) {
       const geos: THREE.BufferGeometry[] = [];
       const puffs = 4 + Math.floor(hash(i) * 6);
@@ -57,8 +31,7 @@ export class Clouds {
         for (let v = 0; v < p.count; v++) if (p.getY(v) < 0) p.setY(v, 0); // flat base
         geos.push(g.index ? g.toNonIndexed() : g);
       }
-      const merged = mergeGeos(geos);
-      const m = new THREE.Mesh(merged, mat);
+      const m = new THREE.Mesh(mergeGeos(geos), mat);
       const x = hash(i * 3.3) * this.tile, z = hash(i * 5.7) * this.tile;
       m.position.y = 650 + hash(i * 9.1) * 250;
       m.rotation.y = hash(i) * 6.28;
@@ -71,7 +44,6 @@ export class Clouds {
     for (const it of this.items) {
       it.x += Math.cos(aloftDir) * aloftSpeed * dt;
       it.z += Math.sin(aloftDir) * aloftSpeed * dt;
-      // nearest periodic image around the camera
       const dx = it.x - cam.x - Math.round((it.x - cam.x) / T) * T;
       const dz = it.z - cam.z - Math.round((it.z - cam.z) / T) * T;
       it.mesh.position.x = cam.x + dx;
@@ -95,15 +67,11 @@ function mergeGeos(list: THREE.BufferGeometry[]) {
   return g;
 }
 
-function palmGeometry() {
-  const v: number[] = [], c: number[] = [];
-  const trunk = new THREE.Color(0x9a6a44), trunk2 = new THREE.Color(0x7a4e36), leaf = new THREE.Color(0x2fae55), leaf2 = new THREE.Color(0x7bd35a), nut = new THREE.Color(0x5a3a20);
-  const push = (p: number[], col: THREE.Color) => {
-    v.push(p[0], p[1], p[2]);
-    c.push(col.r, col.g, col.b);
-  };
-  // trunk: curved, hexagonal, ringed
-  const H = 8, segs = 6, sides = 5;
+/** Palm: a curved, ringed trunk with coconuts (bark-textured), and drooping fronds (alpha-cut). */
+function palmGeometries() {
+  // trunk
+  const tp: number[] = [], tu: number[] = [], tc: number[] = [];
+  const H = 8, segs = 6, sides = 6;
   const center = (t: number) => [1.4 * t * t, H * t, 0];
   for (let s = 0; s < segs; s++) {
     const t0 = s / segs, t1 = (s + 1) / segs;
@@ -111,67 +79,107 @@ function palmGeometry() {
     const r0 = 0.28 - 0.12 * t0, r1 = 0.28 - 0.12 * t1;
     for (let k = 0; k < sides; k++) {
       const a0 = (k / sides) * Math.PI * 2, a1 = ((k + 1) / sides) * Math.PI * 2;
-      const p00 = [c0[0] + r0 * Math.cos(a0), c0[1], r0 * Math.sin(a0)], p01 = [c0[0] + r0 * Math.cos(a1), c0[1], r0 * Math.sin(a1)];
-      const p10 = [c1[0] + r1 * Math.cos(a0), c1[1], r1 * Math.sin(a0)], p11 = [c1[0] + r1 * Math.cos(a1), c1[1], r1 * Math.sin(a1)];
-      const col = s % 2 ? trunk : trunk2;
-      for (const p of [p00, p10, p11, p00, p11, p01]) push(p, col);
+      const P = (c: number[], r: number, a: number) => [c[0] + r * Math.cos(a), c[1], r * Math.sin(a)];
+      const q = [P(c0, r0, a0), P(c1, r1, a0), P(c1, r1, a1), P(c0, r0, a0), P(c1, r1, a1), P(c0, r0, a1)];
+      const uv = [[k / sides, t0], [k / sides, t1], [(k + 1) / sides, t1], [k / sides, t0], [(k + 1) / sides, t1], [(k + 1) / sides, t0]];
+      for (let i = 0; i < 6; i++) {
+        tp.push(...q[i]);
+        tu.push(uv[i][0], uv[i][1]);
+        tc.push(1, 1, 1);
+      }
     }
   }
-  // fronds: drooping blades from the crown
   const top = center(1);
-  const fronds = 8;
-  for (let f = 0; f < fronds; f++) {
-    const a = (f / fronds) * Math.PI * 2 + 0.3 * Math.sin(f * 2.1);
-    const dx = Math.cos(a), dz = Math.sin(a);
-    const len = 3.6 + 0.6 * Math.sin(f * 1.7);
-    const pts: number[][] = [];
-    for (let k = 0; k <= 4; k++) {
-      const t = k / 4;
-      const out = len * t;
-      const y = top[1] + 0.9 * t - 2.4 * t * t;
-      pts.push([top[0] + dx * out, y, top[2] + dz * out]);
-    }
-    for (let k = 0; k < 4; k++) {
-      const w0 = 0.55 * Math.sin(Math.PI * (k / 4) * 0.9 + 0.15), w1 = 0.55 * Math.sin(Math.PI * ((k + 1) / 4) * 0.9 + 0.15);
-      const px = -dz, pz = dx;
-      const a0 = pts[k], a1 = pts[k + 1];
-      const l0 = [a0[0] + px * w0, a0[1] - 0.12, a0[2] + pz * w0], r0 = [a0[0] - px * w0, a0[1] - 0.12, a0[2] - pz * w0];
-      const l1 = [a1[0] + px * w1, a1[1] - 0.12, a1[2] + pz * w1], r1 = [a1[0] - px * w1, a1[1] - 0.12, a1[2] - pz * w1];
-      const col = (f + k) % 2 ? leaf : leaf2;
-      for (const p of [a0, l0, l1, a0, l1, a1, a0, a1, r1, a0, r1, r0]) push(p, col);
-    }
-  }
-  // coconuts
   for (let k = 0; k < 3; k++) {
     const a = k * 2.1;
-    const cx = top[0] + 0.25 * Math.cos(a), cz = 0.25 * Math.sin(a), cy = top[1] - 0.25;
     const g = new THREE.OctahedronGeometry(0.17, 0);
     const p = g.getAttribute('position');
-    for (let i = 0; i < p.count; i++) push([p.getX(i) + cx, p.getY(i) + cy, p.getZ(i) + cz], nut);
+    for (let i = 0; i < p.count; i++) {
+      tp.push(p.getX(i) + top[0] + 0.25 * Math.cos(a), p.getY(i) + top[1] - 0.25, p.getZ(i) + 0.25 * Math.sin(a));
+      tu.push(0.1, 0.05);
+      tc.push(0.45, 0.32, 0.2);
+    }
   }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
-  g.setAttribute('color', new THREE.Float32BufferAttribute(c, 3));
-  return g;
+  const trunk = new THREE.BufferGeometry();
+  trunk.setAttribute('position', new THREE.Float32BufferAttribute(tp, 3));
+  trunk.setAttribute('uv', new THREE.Float32BufferAttribute(tu, 2));
+  trunk.setAttribute('color', new THREE.Float32BufferAttribute(tc, 3));
+  // fronds
+  const fp: number[] = [], fu: number[] = [];
+  const fronds = 9;
+  for (let f = 0; f < fronds; f++) {
+    const a = (f / fronds) * Math.PI * 2 + 0.3 * Math.sin(f * 2.1);
+    const dx = Math.cos(a), dz = Math.sin(a), px = -dz, pz = dx;
+    const len = 3.8 + 0.7 * Math.sin(f * 1.7);
+    const rise = 0.9 + 0.4 * Math.sin(f * 3.1);
+    const n = 5;
+    const rib: number[][] = [], L: number[][] = [], R: number[][] = [];
+    for (let k = 0; k <= n; k++) {
+      const t = k / n;
+      const out = len * t;
+      const y = top[1] + rise * t - 2.6 * t * t;
+      const w = 0.75 * Math.sin(Math.PI * Math.min(1, t * 1.02 + 0.02));
+      rib.push([top[0] + dx * out, y, dz * out]);
+      // leaflets fold up from the rib in a shallow V
+      L.push([top[0] + dx * out + px * w, y + 0.18 * w, dz * out + pz * w]);
+      R.push([top[0] + dx * out - px * w, y + 0.18 * w, dz * out - pz * w]);
+    }
+    for (let k = 0; k < n; k++) {
+      const u0 = k / n, u1 = (k + 1) / n;
+      const quad = (A: number[][], va: number) => {
+        const tri = [
+          [rib[k], u0, 0.5], [A[k], u0, va], [A[k + 1], u1, va],
+          [rib[k], u0, 0.5], [A[k + 1], u1, va], [rib[k + 1], u1, 0.5],
+        ] as [number[], number, number][];
+        for (const [p, u, v] of tri) {
+          fp.push(p[0], p[1], p[2]);
+          fu.push(u, v);
+        }
+      };
+      quad(L, 1);
+      quad(R, 0);
+    }
+  }
+  const frond = new THREE.BufferGeometry();
+  frond.setAttribute('position', new THREE.Float32BufferAttribute(fp, 3));
+  frond.setAttribute('uv', new THREE.Float32BufferAttribute(fu, 2));
+  return { trunk, frond };
 }
+
+type Cls = 0 | 1 | 2 | 3; // wet sand / reef, sand, grass, rock
 
 export class Islands {
   readonly group = new THREE.Group();
   private meshes: { obj: THREE.Object3D; x: number; z: number }[] = [];
-  constructor() {
-    const mat = toonMaterial({ vertexColors: true });
-    const palmMat = toonMaterial({ vertexColors: true, sway: true, translucent: 0.4 });
-    const palmGeo = palmGeometry();
-    const sand = new THREE.Color(0xf6dfa4), wetSand = new THREE.Color(0xe2c08a), grass = new THREE.Color(0x44b35a), grass2 = new THREE.Color(0x2f9150);
-    const rock = new THREE.Color(0xa07a6a), rock2 = new THREE.Color(0x7d5f6e), reef = new THREE.Color(0xd8c89a);
+  constructor(windVec: { value: THREE.Vector2 }) {
+    const sandT = TX.sand(), grassT = TX.grass(), rockT = TX.rock(), barkT = TX.bark(), frondT = TX.frond();
+    const mats = [
+      lambert({ map: sandT, color: 0xc9b48a, vertexColors: true }),
+      lambert({ map: sandT, vertexColors: true }),
+      lambert({ map: grassT, vertexColors: true }),
+      lambert({ map: rockT, vertexColors: true }),
+    ];
+    const tile = [14, 14, 22, 18];
+    const trunkMat = addSway(lambert({ map: barkT, vertexColors: true }), windVec, 0.0012);
+    const frondMat = addSway(lambert({ map: frondT, side: THREE.DoubleSide, alphaTest: 0.5 }), windVec, 0.0022);
+    const palm = palmGeometries();
+    const boulderGeo = new THREE.IcosahedronGeometry(1, 0);
+    const boulderMat = lambert({ map: rockT, color: 0xd8d0c8 });
+    {
+      // planar uvs for boulders
+      const p = boulderGeo.getAttribute('position');
+      const uv: number[] = [];
+      for (let i = 0; i < p.count; i++) uv.push(p.getX(i) * 0.3 + p.getZ(i) * 0.2, p.getY(i) * 0.3);
+      boulderGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    }
+
     for (const is of ISLANDS) {
       const R = is.r * 1.9;
-      const cell = Math.max(7, Math.min(26, is.r / 40));
+      const cell = Math.max(8, Math.min(48, is.r / 24));
       const n = Math.ceil((2 * R) / cell) + 1;
       const H = new Float32Array(n * n), X = new Float32Array(n * n), Z = new Float32Array(n * n);
       for (let j = 0; j < n; j++)
         for (let i = 0; i < n; i++) {
-          // jitter the lattice so facets are irregular
           const jx = i > 0 && i < n - 1 ? (hash(i * 92.1 + j * 13.7 + is.seed) - 0.5) * 0.6 * cell : 0;
           const jz = j > 0 && j < n - 1 ? (hash(i * 41.3 + j * 77.9 + is.seed * 3) - 0.5) * 0.6 * cell : 0;
           const x = -R + i * cell + jx, z = -R + j * cell + jz;
@@ -179,27 +187,48 @@ export class Islands {
           Z[j * n + i] = z;
           H[j * n + i] = terrainHeight(is.x + x, is.z + z);
         }
-      const v: number[] = [], col: number[] = [];
+      // per-vertex light: hollows darker, variation from noise
+      const shade = new Float32Array(n * n);
+      for (let j = 0; j < n; j++)
+        for (let i = 0; i < n; i++) {
+          const k = j * n + i;
+          const nb = (a: number, b: number) => H[Math.min(n - 1, Math.max(0, b)) * n + Math.min(n - 1, Math.max(0, a))];
+          const lap = (nb(i - 1, j) + nb(i + 1, j) + nb(i, j - 1) + nb(i, j + 1)) / 4 - H[k];
+          const v = vnoise((is.x + X[k]) / 40, (is.z + Z[k]) / 40, is.seed + 21);
+          shade[k] = Math.min(1.05, Math.max(0.68, 1 - lap * 0.05)) * (0.92 + 0.16 * v);
+        }
+      const buf = [0, 1, 2, 3].map(() => ({ p: [] as number[], uv: [] as number[], c: [] as number[] }));
       const tri = (a: number, b: number, c: number) => {
         const ha = H[a], hb = H[b], hc = H[c];
-        const hmax = Math.max(ha, hb, hc);
-        if (hmax < -3) return;
+        if (Math.max(ha, hb, hc) < -4) return;
         const mean = (ha + hb + hc) / 3;
-        // slope from the face normal
         const ux = X[b] - X[a], uy = hb - ha, uz = Z[b] - Z[a];
         const vx = X[c] - X[a], vy = hc - ha, vz = Z[c] - Z[a];
         const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-        const steep = 1 - Math.abs(ny) / Math.hypot(nx, ny, nz);
+        const nl = Math.hypot(nx, ny, nz) || 1;
+        const steep = 1 - Math.abs(ny) / nl;
         const nse = vnoise((is.x + X[a]) / 60, (is.z + Z[a]) / 60, is.seed + 9);
-        let k: THREE.Color;
-        if (mean < -0.5) k = reef;
-        else if (mean < 0.8) k = wetSand;
-        else if (mean < 2.6 + 1.5 * nse) k = sand;
-        else if (steep > 0.55 || mean > is.h * 0.82) k = nse > 0.5 ? rock : rock2;
-        else k = nse > 0.45 ? grass : grass2;
+        let cls: Cls;
+        if (mean < 0.6) cls = 0;
+        else if (mean < 2.6 + 1.5 * nse && steep < 0.5) cls = 1;
+        else if (steep > 0.5 || mean > is.h * 0.82) cls = 3;
+        else cls = 2;
+        const B = buf[cls];
+        const ax = Math.abs(nx / nl), ay = Math.abs(ny / nl), az = Math.abs(nz / nl);
+        const fh = hash(a * 0.37 + b * 1.13 + is.seed);
+        const ft = 0.8 + 0.34 * fh;
+        // grass facets drift between lush and sun-dried
+        const warm = cls === 2 ? hash(a * 2.71 + c * 0.53) : 0;
         for (const q of [a, b, c]) {
-          v.push(X[q], H[q], Z[q]);
-          col.push(k.r, k.g, k.b);
+          const wx = is.x + X[q], wz = is.z + Z[q], wy = H[q];
+          B.p.push(X[q], H[q], Z[q]);
+          let u: number, v: number;
+          if (ay >= ax && ay >= az) [u, v] = [wx, wz];
+          else if (ax >= az) [u, v] = [wz, wy];
+          else [u, v] = [wx, wy];
+          B.uv.push(u / tile[cls], v / tile[cls]);
+          const s = shade[q] * ft;
+          B.c.push(s * (1 + 0.16 * warm), s * (1 + 0.06 * warm), s * (1 - 0.22 * warm));
         }
       };
       for (let j = 0; j < n - 1; j++)
@@ -214,14 +243,27 @@ export class Islands {
           }
         }
       const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
-      g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+      const total = buf.reduce((a, B) => a + B.p.length / 3, 0);
+      const P = new Float32Array(total * 3), U = new Float32Array(total * 2), C = new Float32Array(total * 3);
+      let start = 0;
+      buf.forEach((B, k) => {
+        const count = B.p.length / 3;
+        P.set(B.p, start * 3);
+        U.set(B.uv, start * 2);
+        C.set(B.c, start * 3);
+        g.addGroup(start, count, k);
+        start += count;
+      });
+      g.setAttribute('position', new THREE.BufferAttribute(P, 3));
+      g.setAttribute('uv', new THREE.BufferAttribute(U, 2));
+      g.setAttribute('color', new THREE.BufferAttribute(C, 3));
       const grp = new THREE.Group();
-      grp.add(new THREE.Mesh(g, mat));
-      // palms on low, gentle ground
-      const mats: THREE.Matrix4[] = [];
+      grp.add(new THREE.Mesh(g, mats));
+
+      // palms on low, gentle ground; boulders along the shore
+      const palms: THREE.Matrix4[] = [], rocks: THREE.Matrix4[] = [];
       const tries = Math.floor(is.r * is.r * 0.0016) + 40;
-      for (let t = 0; t < tries && mats.length < 900; t++) {
+      for (let t = 0; t < tries && palms.length < 900; t++) {
         const x = (hash(t * 3.1 + is.seed * 11) - 0.5) * 2 * R, z = (hash(t * 7.7 + is.seed * 5) - 0.5) * 2 * R;
         const h = terrainHeight(is.x + x, is.z + z);
         if (h < 1.6 || h > 28) continue;
@@ -229,16 +271,31 @@ export class Islands {
         if (Math.hypot(hx, hz) > 2.2) continue;
         if (vnoise((is.x + x) / 90, (is.z + z) / 90, 4) < 0.42 && h > 4) continue;
         const s = 0.75 + 0.5 * hash(t * 1.3 + is.seed);
-        const m = new THREE.Matrix4().compose(
-          new THREE.Vector3(x, h - 0.2, z),
-          new THREE.Quaternion().setFromEuler(new THREE.Euler(0, hash(t * 9.9) * 6.28, 0)),
-          new THREE.Vector3(s, s, s),
-        );
-        mats.push(m);
+        palms.push(new THREE.Matrix4().compose(new THREE.Vector3(x, h - 0.2, z), new THREE.Quaternion().setFromEuler(new THREE.Euler(0, hash(t * 9.9) * 6.28, 0)), new THREE.Vector3(s, s, s)));
       }
-      if (mats.length) {
-        const inst = new THREE.InstancedMesh(palmGeo, palmMat, mats.length);
-        mats.forEach((m, i) => inst.setMatrixAt(i, m));
+      for (let t = 0; t < tries * 2 && rocks.length < 160; t++) {
+        const x = (hash(t * 5.3 + is.seed * 13) - 0.5) * 2 * R, z = (hash(t * 2.9 + is.seed * 7) - 0.5) * 2 * R;
+        const h = terrainHeight(is.x + x, is.z + z);
+        if (h < 0.4 || h > 4) continue;
+        if (vnoise((is.x + x) / 50, (is.z + z) / 50, 8) < 0.55) continue;
+        const s = 0.8 + 3 * Math.pow(hash(t * 3.7 + is.seed), 2);
+        rocks.push(new THREE.Matrix4().compose(
+          new THREE.Vector3(x, h - 0.3 * s, z),
+          new THREE.Quaternion().setFromEuler(new THREE.Euler(hash(t) * 3, hash(t * 1.7) * 6, hash(t * 2.3) * 3)),
+          new THREE.Vector3(s * (1 + hash(t * 4.1) * 0.6), s * 0.7, s),
+        ));
+      }
+      if (palms.length) {
+        for (const [geo, mat] of [[palm.trunk, trunkMat], [palm.frond, frondMat]] as [THREE.BufferGeometry, THREE.Material][]) {
+          const inst = new THREE.InstancedMesh(geo, mat, palms.length);
+          palms.forEach((m, i) => inst.setMatrixAt(i, m));
+          inst.frustumCulled = false;
+          grp.add(inst);
+        }
+      }
+      if (rocks.length) {
+        const inst = new THREE.InstancedMesh(boulderGeo, boulderMat, rocks.length);
+        rocks.forEach((m, i) => inst.setMatrixAt(i, m));
         inst.frustumCulled = false;
         grp.add(inst);
       }
@@ -249,11 +306,7 @@ export class Islands {
   /** Place each island at its periodic image nearest the camera. */
   update(cam: THREE.Vector3) {
     for (const m of this.meshes) {
-      m.obj.position.set(
-        m.x + Math.round((cam.x - m.x) / WORLD_SIZE) * WORLD_SIZE,
-        0,
-        m.z + Math.round((cam.z - m.z) / WORLD_SIZE) * WORLD_SIZE,
-      );
+      m.obj.position.set(m.x + Math.round((cam.x - m.x) / WORLD_SIZE) * WORLD_SIZE, 0, m.z + Math.round((cam.z - m.z) / WORLD_SIZE) * WORLD_SIZE);
     }
   }
 }

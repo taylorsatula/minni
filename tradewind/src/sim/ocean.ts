@@ -262,9 +262,10 @@ export class Ocean {
   private prevFieldTime = 0;
 
   /** Sum of all cascades at a Lagrangian label position (x, z). */
-  sample(x: number, z: number, out: SurfaceSample, prev = false): SurfaceSample {
+  sample(x: number, z: number, out: SurfaceSample, prev = false, maxCascades = 99): SurfaceSample {
     out.eta = out.dx = out.dz = out.w = 0;
-    for (const c of this.cascades) {
+    for (let ci = 0; ci < this.cascades.length && ci < maxCascades; ci++) {
+      const c = this.cascades[ci];
       const N = c.N;
       let u = (x / c.L) * N, v = (z / c.L) * N;
       u -= Math.floor(u / N) * N;
@@ -283,6 +284,25 @@ export class Ocean {
       out.dz += F[a + 2] * w00 + F[b + 2] * w10 + F[cc + 2] * w01 + F[d + 2] * w11;
     }
     return out;
+  }
+
+  /**
+   * Jacobian of the horizontal displacement (cascades that make the drawn geometry),
+   * central differences over e metres. J < 1 is compression; J -> 0 is the surface folding.
+   */
+  jacobian(x: number, z: number, e = 0.5, maxCascades = 2) {
+    const s = this.tmp;
+    this.sample(x + e, z, s, false, maxCascades);
+    const xpx = s.dx, xpz = s.dz;
+    this.sample(x - e, z, s, false, maxCascades);
+    const xmx = s.dx, xmz = s.dz;
+    this.sample(x, z + e, s, false, maxCascades);
+    const zpx = s.dx, zpz = s.dz;
+    this.sample(x, z - e, s, false, maxCascades);
+    const zmx = s.dx, zmz = s.dz;
+    const jxx = 1 + (xpx - xmx) / (2 * e), jzz = 1 + (zpz - zmz) / (2 * e);
+    const jxz = (zpx - zmx) / (2 * e), jzx = (xpz - xmz) / (2 * e);
+    return jxx * jzz - jxz * jzx;
   }
 
   /** Find the Lagrangian label whose displaced position is (x, z). */

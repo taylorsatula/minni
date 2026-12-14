@@ -1,33 +1,22 @@
 // The sea surface. Geometry is a world-anchored grid around the camera (fine near, coarse
 // far) displaced on the GPU by the same spectral cascades the physics uses, plus the
-// boat's own wake field. Shading is toon: banded by facet orientation, foam where the
-// surface folds (Jacobian of the horizontal displacement < 1), lighter where shallow,
-// darker where the local wind is gusting (cat's paws), glitter from the short waves.
+// boat's own wake. Shading: facet normals (low-poly), light scattered up out of the water
+// (deep blue to turquoise, brighter on sunlit crests), sky reflection by Fresnel, sun
+// glints, the boat's shadow, and foam from the foam field.
 
 import * as THREE from 'three';
-import { sharedUniforms } from './toon';
-import { SKY_GLSL } from './shaders';
+import { envUniforms, SKY_GLSL, FOG_GLSL } from './environment';
+import { BIL, DISP } from './glsl';
+import { FoamField } from './foam';
+import * as TX from './textures';
 import type { ReadyMsg } from '../sim/protocol';
-
-const BIL = /* glsl */ `
-vec4 bil(sampler2D t, vec2 u, float N) {
-  vec2 f = floor(u);
-  vec2 fr = u - f;
-  ivec2 i0 = ivec2(mod(f, N));
-  ivec2 i1 = ivec2(mod(f + 1.0, N));
-  vec4 a = texelFetch(t, ivec2(i0.x, i0.y), 0);
-  vec4 b = texelFetch(t, ivec2(i1.x, i0.y), 0);
-  vec4 c = texelFetch(t, ivec2(i0.x, i1.y), 0);
-  vec4 d = texelFetch(t, ivec2(i1.x, i1.y), 0);
-  return mix(mix(a, b, fr.x), mix(c, d, fr.x), fr.y);
-}
-`;
 
 function floatTex(data: Float32Array, w: number, h: number, format: THREE.PixelFormat) {
   const t = new THREE.DataTexture(data, w, h, format, THREE.FloatType);
   t.minFilter = t.magFilter = THREE.NearestFilter;
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.generateMipmaps = false;
+  t.colorSpace = THREE.NoColorSpace;
   t.needsUpdate = true;
   return t;
 }
@@ -44,21 +33,23 @@ function gridCoords(c0: number, inner: number, grow: number, far: number) {
     x += c;
     pos.push(x);
   }
-  const all = [...pos.slice(1).map((v) => -v).reverse(), ...pos];
-  return all;
+  return [...pos.slice(1).map((v) => -v).reverse(), ...pos];
 }
+
+const col = (hex: number) => new THREE.Color(hex);
 
 export class OceanView {
   readonly mesh: THREE.Mesh;
   readonly material: THREE.ShaderMaterial;
+  readonly foam: FoamField;
   private casc: THREE.DataTexture[];
   private wakeTex: THREE.DataTexture;
   private windTex: THREE.DataTexture;
   private windData: Float32Array;
-  readonly cell = 1.5;
+  readonly cell = 2.2;
 
   constructor(info: ReadyMsg) {
-    const xs = gridCoords(this.cell, 64, 1.075, 7000);
+    const xs = gridCoords(this.cell, 48, 1.08, 7000);
     const n = xs.length;
     const pos = new Float32Array(n * n * 3);
     const cellA = new Float32Array(n * n);
@@ -76,7 +67,6 @@ export class OceanView {
     for (let j = 0; j < n - 1; j++)
       for (let i = 0; i < n - 1; i++) {
         const a = j * n + i, b = a + 1, c = a + n, d = c + 1;
-        // alternate the diagonal for a less regular facet pattern
         if ((i + j) & 1) {
           idx[o++] = a; idx[o++] = c; idx[o++] = b;
           idx[o++] = b; idx[o++] = c; idx[o++] = d;
@@ -91,7 +81,7 @@ export class OceanView {
     geo.setIndex(new THREE.BufferAttribute(idx, 1));
 
     this.casc = info.cascades.map((c) => floatTex(new Float32Array(c.N * c.N * 4), c.N, c.N, THREE.RGBAFormat));
-    this.wakeTex = floatTex(new Float32Array(info.wake.n * info.wake.n), info.wake.n, info.wake.n, THREE.RedFormat);
+    this.wakeTex = floatTex(new Float32Array(info.wake.n * info.wake.n * 2), info.wake.n, info.wake.n, THREE.RGFormat);
     this.windData = new Float32Array(info.wind.n * info.wind.n * 2);
     this.windTex = floatTex(this.windData, info.wind.n, info.wind.n, THREE.RGFormat);
     const turb = new Float32Array(info.wind.tn * info.wind.tn * 2);
@@ -101,19 +91,24 @@ export class OceanView {
     }
     const turbTex = floatTex(turb, info.wind.tn, info.wind.tn, THREE.RGFormat);
     const terrTex = floatTex(info.terrain.h, info.terrain.n, info.terrain.n, THREE.RedFormat);
-
     const C = info.cascades;
+    const cascL = new THREE.Vector3(C[0].L, C[1].L, C[2].L), cascN = new THREE.Vector3(C[0].N, C[1].N, C[2].N);
+    const wakeInfo = new THREE.Vector4(0, 0, info.wake.cell, info.wake.n);
+    this.foam = new FoamField({ casc0: this.casc[0], casc1: this.casc[1], wake: this.wakeTex, cascL, cascN, wakeInfo });
+    const foamPat = TX.foamPattern();
+
     this.material = new THREE.ShaderMaterial({
       uniforms: {
-        ...sharedUniforms,
+        ...envUniforms,
         casc0: { value: this.casc[0] },
         casc1: { value: this.casc[1] },
         casc2: { value: this.casc[2] },
-        cascL: { value: new THREE.Vector3(C[0].L, C[1].L, C[2].L) },
-        cascN: { value: new THREE.Vector3(C[0].N, C[1].N, C[2].N) },
+        cascL: { value: cascL },
+        cascN: { value: cascN },
         center: { value: new THREE.Vector2() },
+        centerRel: { value: new THREE.Vector2() },
         wakeTex: { value: this.wakeTex },
-        wakeInfo: { value: new THREE.Vector4(0, 0, info.wake.cell, info.wake.n) },
+        wakeInfo: { value: wakeInfo },
         terrTex: { value: terrTex },
         terrInfo: { value: new THREE.Vector2(info.terrain.cell, info.terrain.n) },
         windTex: { value: this.windTex },
@@ -122,14 +117,19 @@ export class OceanView {
         turbOff: { value: new THREE.Vector2() },
         meanWind: { value: 6 },
         ustarK: { value: 0.1 },
-        hullRel: { value: new THREE.Vector3() },
-        centerRel: { value: new THREE.Vector2() },
-        hullFwd: { value: new THREE.Vector2(1, 0) },
-        boatSpeed: { value: 0 },
+        waveScale: { value: 0.3 },
+        foamTex: { value: null },
+        foamInfo: { value: new THREE.Vector3(0, 0, 256) },
+        foamPat: { value: foamPat },
+        foamJ: { value: 0.8 },
+        shadowTex: { value: null },
+        shadowMat: { value: new THREE.Matrix4() },
+        deep: { value: col(0x0b5c86) },
+        turq: { value: col(0x1a9ab8) },
+        bright: { value: col(0x5cc9d4) },
+        shallow: { value: col(0x52d8cf) },
       },
       vertexShader: /* glsl */ `
-        uniform sampler2D casc0, casc1;
-        uniform vec3 cascL, cascN;
         uniform vec2 center;
         uniform vec2 centerRel; // center - camera.xz, computed in double precision
         uniform sampler2D wakeTex;
@@ -142,13 +142,9 @@ export class OceanView {
         varying vec2 vLabel;
         varying float vJ;
         varying float vDepth;
-        varying float vWakeSlope;
+        varying float vHeight;
         ${BIL}
-        vec3 disp(vec2 p, float w0, float w1) {
-          vec4 a = bil(casc0, p / cascL.x * cascN.x, cascN.x);
-          vec4 b = bil(casc1, p / cascL.y * cascN.y, cascN.y);
-          return w0 * vec3(a.y, a.x, a.z) + w1 * vec3(b.y, b.x, b.z);
-        }
+        ${DISP}
         float wakeAt(vec2 p) {
           vec2 u = (p - wakeInfo.xy) / wakeInfo.z;
           float e = min(min(u.x, u.y), min(wakeInfo.w - 1.0 - u.x, wakeInfo.w - 1.0 - u.y));
@@ -161,19 +157,11 @@ export class OceanView {
           float w1 = 1.0 - smoothstep(2.5, 7.0, cell);
           float depth = -bil(terrTex, p / terrInfo.x, terrInfo.y).r;
           float shoal = smoothstep(0.3, 9.0, depth);
-          vec3 d = disp(p, w0, w1) * shoal;
-          float e = 0.9;
-          vec3 xp = disp(p + vec2(e, 0.0), w0, w1), xm = disp(p - vec2(e, 0.0), w0, w1);
-          vec3 zp = disp(p + vec2(0.0, e), w0, w1), zm = disp(p - vec2(0.0, e), w0, w1);
-          float jxx = 1.0 + shoal * (xp.x - xm.x) / (2.0 * e);
-          float jzz = 1.0 + shoal * (zp.z - zm.z) / (2.0 * e);
-          float jxz = shoal * (zp.x - zm.x) / (2.0 * e);
-          float jzx = shoal * (xp.z - xm.z) / (2.0 * e);
-          vJ = jxx * jzz - jxz * jzx;
+          vec3 d = disp2(p, w0, w1) * shoal;
+          vJ = jacobian(p, 0.9, w0, w1, shoal);
           vec2 q = p + d.xz;
           float wk = wakeAt(q);
-          float ws = length(vec2(wakeAt(q + vec2(0.5, 0.0)) - wakeAt(q - vec2(0.5, 0.0)), wakeAt(q + vec2(0.0, 0.5)) - wakeAt(q - vec2(0.0, 0.5))));
-          vWakeSlope = ws;
+          vHeight = d.y + wk;
           vec3 rel = vec3(position.x + centerRel.x + d.x, d.y + wk - cameraPosition.y, position.z + centerRel.y + d.z);
           vRel = rel;
           vWorldXZ = q;
@@ -188,26 +176,21 @@ export class OceanView {
         uniform sampler2D windTex, turbTex;
         uniform vec4 windInfo;
         uniform vec2 turbOff;
-        uniform float meanWind;
-        uniform float ustarK;
-        uniform float time;
-        uniform vec3 hullRel; // hull position relative to the camera
-        uniform vec2 hullFwd;
-        uniform float boatSpeed;
+        uniform float meanWind, ustarK, waveScale, time, foamJ;
+        uniform sampler2D foamTex, foamPat;
+        uniform vec3 foamInfo;
+        uniform sampler2D shadowTex;
+        uniform mat4 shadowMat;
+        uniform vec3 deep, turq, bright, shallow;
         varying vec3 vRel;
         varying vec2 vWorldXZ;
         varying vec2 vLabel;
         varying float vJ;
         varying float vDepth;
-        varying float vWakeSlope;
+        varying float vHeight;
         ${SKY_GLSL}
+        ${FOG_GLSL}
         ${BIL}
-        float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-        float vnoise(vec2 p) {
-          vec2 i = floor(p), f = fract(p);
-          f = f * f * (3.0 - 2.0 * f);
-          return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
-        }
         vec2 wind10(vec2 p) {
           vec2 u = bil(windTex, p / windInfo.x, windInfo.y).rg;
           vec2 t = bil(turbTex, (p - turbOff) / windInfo.z, windInfo.w).rg;
@@ -216,66 +199,83 @@ export class OceanView {
           float us = ustarK * sp;
           return u + a * (2.4 * us * t.x) + vec2(-a.y, a.x) * (1.9 * us * t.y);
         }
+        float boatShadow(vec3 world) {
+          vec4 sc = shadowMat * vec4(world, 1.0);
+          if (sc.x < 0.0 || sc.y < 0.0 || sc.x > 1.0 || sc.y > 1.0) return 1.0;
+          float lit = 0.0;
+          vec2 px = vec2(1.0 / 1024.0);
+          for (int i = -1; i <= 1; i++)
+            for (int j = -1; j <= 1; j++) {
+              float d = texture(shadowTex, sc.xy + vec2(float(i), float(j)) * px * 1.5).r;
+              lit += sc.z - 0.0015 > d ? 0.0 : 1.0;
+            }
+          return lit / 9.0;
+        }
         void main() {
           vec3 n = normalize(cross(dFdx(vRel), dFdy(vRel)));
           if (n.y < 0.0) n = -n;
           vec3 v = normalize(-vRel);
           float dist = length(vRel);
-          float ndv = max(dot(n, v), 0.0);
-          float ndl = dot(n, sunDir);
+          vec3 world = vRel + cameraPosition;
           // short waves: slope of the finest cascade, felt as ripples on each facet
           vec2 u2 = vLabel / cascL.z * cascN.z;
           float h0 = bil(casc2, u2, cascN.z).r;
           float hx = bil(casc2, u2 + vec2(1.0, 0.0), cascN.z).r;
           float hz = bil(casc2, u2 + vec2(0.0, 1.0), cascN.z).r;
           vec2 slope = vec2(hx - h0, hz - h0) / (cascL.z / cascN.z);
-          // local wind: gust patches roughen the surface (darker), lulls go glassy
+          // local wind: gusts roughen the surface, lulls go glassy
           vec2 w = wind10(vWorldXZ);
           float ratio = length(w) / max(meanWind, 0.5);
           float rough = smoothstep(0.95, 1.25, ratio);
           float glassy = smoothstep(0.8, 0.55, ratio);
-          float fade = 1.0 - smoothstep(80.0, 600.0, dist);
-          vec3 nr = normalize(n + vec3(-slope.x, 0.0, -slope.y) * (0.6 + 0.8 * rough) * fade);
-          // tone: reflection of the bright sky toward grazing angles, sun-facing facets
-          float fres = pow(1.0 - max(dot(nr, v), 0.0), 2.2);
-          float tone = 0.62 * fres + 0.28 * smoothstep(-0.1, 0.8, ndl) + 0.1 * smoothstep(0.4, 0.95, n.y);
-          tone -= 0.08 * rough * fade;
-          tone += 0.10 * glassy * fade;
-          vec3 deep = vec3(0.02, 0.17, 0.42);
-          vec3 mid = vec3(0.04, 0.36, 0.68);
-          vec3 lite = vec3(0.17, 0.62, 0.84);
-          vec3 pale = vec3(0.55, 0.86, 0.95);
-          float s = 0.03;
-          vec3 c = deep;
-          c = mix(c, mid, smoothstep(0.30 - s, 0.30 + s, tone));
-          c = mix(c, lite, smoothstep(0.52 - s, 0.52 + s, tone));
-          c = mix(c, pale, smoothstep(0.78 - s, 0.78 + s, tone));
+          float near = 1.0 - smoothstep(60.0, 500.0, dist);
+          // ripples only sparkle; the facets carry the shape
+          vec3 nr = normalize(n + vec3(-slope.x, 0.0, -slope.y) * (0.35 + 0.5 * rough) * near);
+          float sh = boatShadow(world);
+          // light scattered up out of the water: each facet gets its own tone
+          float ndl = max(dot(n, sunDir), 0.0);
+          float crest = clamp(vHeight / waveScale, -1.0, 1.0);
+          vec2 hv2 = normalize(vec2(v.x, v.z) + 1e-5);
+          float facing = dot(n.xz, hv2); // + facet tilted toward the viewer
+          float t = 0.42 + 0.9 * (ndl - 0.85) * (0.4 + 0.6 * sh) - 2.2 * facing + 0.22 * crest;
+          t = clamp(t, 0.0, 1.0);
+          vec3 body = mix(deep, turq, smoothstep(0.0, 0.6, t));
+          body = mix(body, bright, smoothstep(0.55, 1.0, t) * (0.4 + 0.6 * sh));
           // shallows over sand and reef
-          float sh = 1.0 - smoothstep(1.5, 14.0, vDepth);
-          c = mix(c, mix(vec3(0.15, 0.78, 0.78), vec3(0.62, 0.95, 0.86), 1.0 - smoothstep(0.5, 4.0, vDepth)), sh * 0.85);
-          // whitecaps where the surface folds; broken into shapes
-          float nz = vnoise(vLabel * 0.35 + time * 0.05) * 0.6 + vnoise(vLabel * 1.3) * 0.4;
-          float foam = smoothstep(0.62, 0.48, vJ + 0.18 * nz);
+          float shl = 1.0 - smoothstep(1.0, 12.0, vDepth);
+          body = mix(body, shallow, shl * 0.8);
+          body *= mix(0.6, 1.0, sh);
+          // sky reflection off the facet (capped: the far sea stays blue, not white)
+          float cosT = max(dot(n, v), 0.0);
+          float F = (0.02 + 0.98 * pow(1.0 - cosT, 5.0)) * (1.0 - 0.3 * rough * near + 0.25 * glassy * near);
+          vec3 rd = reflect(-v, n);
+          rd.y = max(rd.y, 0.03);
+          vec3 c = mix(body, skyBase(normalize(rd)) * vec3(0.85, 0.95, 1.0), clamp(F, 0.0, 0.55));
+          // sun glints on the ripples
+          vec3 hv = normalize(sunDir + v);
+          c += sunColor * pow(max(dot(nr, hv), 0.0), 900.0) * 6.0 * sh * near;
+          // foam
+          vec2 fu = (vWorldXZ - foamInfo.xy) / foamInfo.z;
+          vec2 fe = min(fu, 1.0 - fu);
+          float win = smoothstep(0.0, 0.12, min(fe.x, fe.y));
+          vec4 Fm = win > 0.0 ? texture(foamTex, fu) : vec4(0.0);
+          float pat = 0.6 * texture(foamPat, vWorldXZ / 9.0).r + 0.4 * texture(foamPat, vWorldXZ / 3.3 + 0.37).r;
+          float fresh = smoothstep(0.4, 0.5, Fm.r * (0.3 + 1.1 * pat)) * win;
+          float lace = smoothstep(0.3, 0.6, Fm.g * pat) * 0.45 * win;
+          // beyond the foam window: the breaking crests themselves
+          float far = smoothstep(foamJ + 0.03, foamJ - 0.03, vJ) * smoothstep(0.35, 0.6, pat) * (1.0 - win) * (1.0 - smoothstep(600.0, 1500.0, dist));
           // shore break
-          foam = max(foam, (1.0 - smoothstep(0.15, 0.9, vDepth + 0.4 * nz + 0.25 * sin(time * 0.9 + vLabel.x * 0.05))) * step(-0.5, vDepth));
-          // boat wake: steep wake slopes and the churned water just behind the hull
-          vec2 rel = vRel.xz - hullRel.xz;
-          float along = dot(rel, hullFwd);
-          float across = abs(dot(rel, vec2(-hullFwd.y, hullFwd.x)));
-          float spd = clamp(hullFwd.x * 0.0 + boatSpeed / 3.0, 0.0, 1.0);
-          float len = 4.0 + 10.0 * spd;
-          float churn = smoothstep(-3.2, -4.2, along) * (1.0 - smoothstep(0.2, 0.7 + 0.05 * max(-along - 4.0, 0.0), across)) * (1.0 - smoothstep(len * 0.5, len, -along - 3.5));
-          foam = max(foam, smoothstep(0.2, 0.32, vWakeSlope + 0.08 * nz) * (1.0 - smoothstep(12.0, 22.0, length(rel))));
-          foam = max(foam, step(0.5, churn * spd * (0.35 + 0.9 * vnoise(vec2(along * 0.9 - time * 0.0, across * 3.0) + 0.0) * nz + 0.2)));
-          c = mix(c, vec3(0.96, 0.97, 1.0), foam * (ndl > 0.0 ? 1.0 : 0.85));
-          // sun glitter
-          float sp = dot(reflect(-sunDir, nr), v);
-          float glit = step(0.992 - 0.004 * rough, sp) * fade;
-          c = mix(c, vec3(1.0, 0.97, 0.85), glit);
-          gl_FragColor = vec4(haze(c, vRel), 1.0);
+          float shore = (1.0 - smoothstep(0.1, 0.8, vDepth + 0.5 * pat - 0.2 + 0.2 * sin(time * 0.9 + vLabel.x * 0.05))) * step(-0.6, vDepth);
+          float foam = max(max(fresh, far), shore);
+          vec3 foamCol = mix(vec3(0.72, 0.84, 0.9), vec3(0.97, 0.99, 1.0), 0.5 + 0.5 * sh) * (0.9 + 0.1 * dot(n, sunDir));
+          c = mix(c, mix(c, foamCol, 0.55), lace);
+          c = mix(c, foamCol, foam);
+          gl_FragColor = vec4(applyHaze(c, dist), 1.0);
+          #include <colorspace_fragment>
         }
       `,
     });
+    this.material.uniforms.foamTex.value = this.foam.texture;
     this.mesh = new THREE.Mesh(geo, this.material);
     this.mesh.frustumCulled = false;
   }
@@ -294,26 +294,40 @@ export class OceanView {
 
   updateWind(u: Float32Array, v: Float32Array) {
     const d = this.windData;
-    let sx = 0, sz = 0;
     for (let i = 0; i < u.length; i++) {
       d[i * 2] = u[i];
       d[i * 2 + 1] = v[i];
     }
-    void sx;
-    void sz;
     this.windTex.needsUpdate = true;
   }
 
-  setFrame(camPos: THREE.Vector3, turbOff: number[], meanWind: number, z0: number, hull: THREE.Vector3, heading: number, speed: number) {
+  setFrame(o: {
+    renderer: THREE.WebGLRenderer;
+    dt: number;
+    camPos: THREE.Vector3;
+    turbOff: number[];
+    meanWind: number;
+    z0: number;
+    boat: THREE.Vector3;
+    speed: number;
+    hs: number;
+    foamJ: number;
+    wind: number[];
+    shadow: { tex: THREE.Texture; mat: THREE.Matrix4 };
+  }) {
     const u = this.material.uniforms;
-    u.boatSpeed.value = speed;
-    const cx = Math.floor(camPos.x / this.cell) * this.cell, cz = Math.floor(camPos.z / this.cell) * this.cell;
+    const cx = Math.floor(o.camPos.x / this.cell) * this.cell, cz = Math.floor(o.camPos.z / this.cell) * this.cell;
     (u.center.value as THREE.Vector2).set(cx, cz);
-    (u.centerRel.value as THREE.Vector2).set(cx - camPos.x, cz - camPos.z);
-    (u.turbOff.value as THREE.Vector2).set(turbOff[0], turbOff[1]);
-    u.meanWind.value = meanWind;
-    u.ustarK.value = 0.41 / Math.log(10 / Math.max(z0, 1e-6));
-    (u.hullRel.value as THREE.Vector3).copy(hull).sub(camPos);
-    (u.hullFwd.value as THREE.Vector2).set(Math.cos(heading), Math.sin(heading));
+    (u.centerRel.value as THREE.Vector2).set(cx - o.camPos.x, cz - o.camPos.z);
+    (u.turbOff.value as THREE.Vector2).set(o.turbOff[0], o.turbOff[1]);
+    u.meanWind.value = o.meanWind;
+    u.ustarK.value = 0.41 / Math.log(10 / Math.max(o.z0, 1e-6));
+    u.waveScale.value = Math.max(0.15, o.hs * 0.5);
+    u.foamJ.value = o.foamJ;
+    u.shadowTex.value = o.shadow.tex;
+    (u.shadowMat.value as THREE.Matrix4).copy(o.shadow.mat);
+    if (o.dt > 0) this.foam.update(o.renderer, o.dt, o.boat.x, o.boat.z, { foamJ: o.foamJ, speed: o.speed, wind: o.wind });
+    u.foamTex.value = this.foam.texture;
+    (u.foamInfo.value as THREE.Vector3).set(this.foam.origin.x, this.foam.origin.y, this.foam.size);
   }
 }

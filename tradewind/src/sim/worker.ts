@@ -11,6 +11,31 @@ let acc = 0;
 let windVersion = 0;
 let lastWindStamp = -1;
 const pool = new Map<number, ArrayBuffer[]>();
+let foamJ = 0.2;
+let whitecap = 0;
+let foamClock = 0;
+
+/**
+ * Whitecaps: the fraction of sea surface covered by whitecaps follows the wind
+ * (Monahan & O'Muircheartaigh 1980: W = 3.84e-6 U10^3.41). About a quarter of that is
+ * actively breaking; the rest is foam left behind, which the renderer lets decay. The
+ * breaking area is put where the simulated surface is most folded: the threshold is the
+ * quantile of the Jacobian at that fraction, measured on the live wave field.
+ */
+function updateFoamThreshold(w: World) {
+  const U = Math.max(0, w.regionalWind.speed);
+  whitecap = Math.min(0.2, 3.84e-6 * Math.pow(U, 3.41));
+  const active = whitecap * 0.25;
+  const N = 6000;
+  const js = new Float32Array(N);
+  const cx = w.boat.cg.x, cz = w.boat.cg.z;
+  for (let i = 0; i < N; i++) js[i] = w.ocean.jacobian(cx + (Math.random() - 0.5) * 300, cz + (Math.random() - 0.5) * 300);
+  js.sort();
+  const k = active * N;
+  const i0 = Math.floor(k);
+  const q = i0 + 1 < N ? js[i0] + (js[i0 + 1] - js[i0]) * (k - i0) : js[N - 1];
+  foamJ += ((active > 0 ? q : -1) - foamJ) * 0.35;
+}
 
 function take(len: number): Float32Array {
   const list = pool.get(len * 4);
@@ -72,6 +97,11 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       steps++;
     }
     if (steps === 4) acc = Math.min(acc, STEP);
+    foamClock -= steps * STEP;
+    if (foamClock <= 0) {
+      foamClock = 0.5;
+      updateFoamThreshold(w);
+    }
     const simMs = performance.now() - t0;
     sendState(w, steps, simMs);
   }
@@ -87,8 +117,11 @@ function sendState(w: World, steps: number, simMs: number) {
     return f;
   });
   const wn = w.wake.n * w.wake.n;
-  const wake = take(wn);
-  for (let i = 0; i < wn; i++) wake[i] = w.wake.eta[i];
+  const wake = take(wn * 2);
+  for (let i = 0; i < wn; i++) {
+    wake[i * 2] = w.wake.eta[i];
+    wake[i * 2 + 1] = w.wake.press[i];
+  }
   transfer.push(wake.buffer as ArrayBuffer);
   const main = new Float32Array(b.main.pos);
   const jib = new Float32Array(b.jib.pos);
@@ -141,6 +174,7 @@ function sendState(w: World, steps: number, simMs: number) {
     origin: [o.x, o.y, o.z],
     quat: [b.quat.x, b.quat.y, b.quat.z, b.quat.w],
     vel: [b.vel.x, b.vel.y, b.vel.z],
+    angVel: [b.angVel.x, b.angVel.y, b.angVel.z],
     boom: b.boom,
     rudder: b.rudder,
     crew: [b.crewPos.x, b.crewPos.y, b.crewPos.z],
@@ -154,6 +188,9 @@ function sendState(w: World, steps: number, simMs: number) {
     windU,
     windV,
     turbOff: [at.turbOffX, at.turbOffZ],
+    regionalWind: [w.regionalWind.speed, w.regionalWind.dir],
+    foamJ,
+    whitecap,
     z0: at.z0Sea,
     aloft: [at.weather.aloftSpeed, at.weather.aloftDir],
     hud,
